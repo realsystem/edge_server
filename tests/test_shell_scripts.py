@@ -762,6 +762,40 @@ class TestFrigateOnlyDefault:
         assert "MQTT password" not in result.stdout
 
 
+class TestInternetCheck:
+    """The preflight says why the package mirror could not be reached."""
+
+    def run(self, stub_path, body):
+        # os_archive_url comes from the OS file chosen at run time; a fixed one stands in here
+        body = "os_archive_url() { echo https://mirror.example.test; }\n" + body
+        return run_sourced("deploy-edge-server.sh", body, stub_path, {})
+
+    def test_reachable_mirror_passes(self, stub_path):
+        result = self.run(stub_path, "curl() { return 0; }; check_internet && echo reachable")
+        assert result.returncode == 0, result.stderr
+        assert "reachable" in result.stdout
+
+    @pytest.mark.parametrize(
+        "code, hint",
+        [(6, "DNS"), (7, "default route"), (28, "Timed out"), (60, "timedatectl")],
+    )
+    def test_failure_names_the_reason(self, stub_path, code, hint):
+        body = f"curl() {{ echo 'curl: boom' >&2; return {code}; }}; check_internet"
+        result = self.run(stub_path, body)
+        assert result.returncode == 1
+        assert f"curl exit {code}" in result.stdout
+        assert "curl: boom" in result.stdout
+        assert hint in result.stdout
+        assert "No internet connectivity - cannot proceed" in result.stdout
+
+    def test_missing_curl_is_not_reported_as_no_internet(self, stub_path):
+        # command -v finds nothing: PATH holds only an empty directory
+        result = self.run(stub_path, "PATH=/nonexistent; check_internet")
+        assert result.returncode == 1
+        assert "curl is not installed" in result.stdout
+        assert "No internet connectivity" not in result.stdout
+
+
 # --------------------------------------------------------------------------
 # Camera discovery wiring
 # --------------------------------------------------------------------------

@@ -1,6 +1,26 @@
 # shellcheck shell=bash
 # Checks and questions before anything on the machine is changed.
 
+# Stops with the reason (and what to look at) when the package mirror cannot be reached.
+# Any HTTP answer counts as reachable: a mirror that is busy is not a missing network.
+check_internet() {
+    local url err rc
+    url=$(os_archive_url)
+    if ! command -v curl > /dev/null 2>&1; then
+        fatal "curl is not installed (apt-get install -y curl), so the connection to $url could not be tested"
+    fi
+    err=$(curl -sS --connect-timeout 10 -o /dev/null "$url" 2>&1) && return 0
+    rc=$?
+    warn "Could not reach $url (curl exit $rc): ${err:-no message}"
+    case $rc in
+        6) warn "Name lookup failed: the network is up but DNS is not. Check 'resolvectl status' and the DNS server your router hands out." ;;
+        7) warn "Connection refused or no route: check 'ip route' for a default route and that the ethernet link is up ('ip -br addr')." ;;
+        28) warn "Timed out: the link is up but nothing came back. Check the router, a proxy or a firewall in front of this machine." ;;
+        35 | 51 | 58 | 60) warn "TLS failed: check the clock with 'timedatectl' (a dead clock battery makes every certificate look expired)." ;;
+    esac
+    fatal "No internet connectivity - cannot proceed"
+}
+
 preflight_checks() {
     info "Running pre-flight checks..."
 
@@ -16,9 +36,7 @@ preflight_checks() {
 
     # Check internet connectivity
     info "Testing internet connectivity..."
-    if ! curl -sf --connect-timeout 10 "$(os_archive_url)" > /dev/null 2>&1; then
-        fatal "No internet connectivity - cannot proceed"
-    fi
+    check_internet
     success "Internet connectivity confirmed"
 
     # Check available disk space (need at least 10GB free on /)
