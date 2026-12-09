@@ -60,6 +60,23 @@ runs on the VM), and [`ops/vm/setup-github-key.sh`](ops/vm/setup-github-key.sh) 
 private repository. [`ops/heartbeat/`](ops/heartbeat/README.md) has the generic senders that make the heartbeats: a systemd timer
 for a NAS, the video server or a VM, and a package for any Home Assistant. All of these are Linux-only and idempotent.
 
+The deploy can install the host sender for you, as an opt-in step (off by default):
+
+```bash
+sudo -E HEARTBEAT=true HEARTBEAT_URL_FILE=/root/this-hosts-push-url HEARTBEAT_NAME=nvr-1 ./deploy-edge-server.sh
+```
+
+`HEARTBEAT_URL_FILE` is a file with this host's push URL (the bare URL, or `KEY=URL` lines with
+`HEARTBEAT_URL_KEY=KEY` to pick one); it must be root-owned with mode `600`, or the step is skipped
+with a warning. The push URL is a secret: the deploy never reads, prints or logs it, never puts it on a
+command line and never saves it. It hands the file's path to `ops/heartbeat/install.sh --url-file`, and
+`deploy.env` keeps only `HEARTBEAT`, the file's **path**, the name and the key (so the file must still be
+there when `--auto` runs; if it is not, the step warns and the installed sender keeps running).
+`HEARTBEAT_NAME` labels the message (default: the host name). Running the deploy again repeats the same
+idempotent install; `HEARTBEAT=false` removes a sender this deploy installed (one you installed by hand with
+`install.sh` is left alone). Send one test alert end to end as described in
+[`ops/heartbeat/README.md`](ops/heartbeat/README.md) before relying on it.
+
 ## Quick Start (from laptop)
 
 ```bash

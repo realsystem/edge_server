@@ -34,6 +34,10 @@ data disk, say; the setting is kept when the installer is run again). A host who
 that stops sending is always an alert. Look at the last beats with `journalctl -u edge-heartbeat -n 20`, try it with
 `edge-heartbeat --dry-run` (it hides the push token), and stop it for maintenance with `sudo systemctl stop edge-heartbeat.timer`.
 
+The deploy script can do this step for you: `HEARTBEAT=true HEARTBEAT_URL_FILE=<file, mode 600> HEARTBEAT_NAME=<label>`
+(optionally `HEARTBEAT_URL_KEY=NAME_HEARTBEAT_URL`) runs this installer with `--url-file`. The URL never goes on a command line
+or into `deploy.env`, which keeps only the file's path, the name and the key. See the main README.
+
 ## Home Assistant package
 
 Copy `ha/edge_heartbeat.yaml` into the `packages/` folder of the HA configuration (`tools/ha_node.py sync` does this for a node; add `--reload` on a small node such as a Raspberry Pi 3, so that no configuration check runs and nothing restarts),

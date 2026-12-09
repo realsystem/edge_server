@@ -56,7 +56,7 @@ source "$EDGE_LIB_DIR/config.sh"
 # STEPS (functions only: loading them changes nothing)
 #-------------------------------------------------------------------------------
 for _lib in common os platform host preflight packages network storage \
-    control-plane telegram stack services protect recordings plugins redeploy; do
+    control-plane telegram stack services protect heartbeat recordings plugins redeploy; do
     # shellcheck source=/dev/null
     source "$EDGE_LIB_DIR/$_lib.sh"
 done
@@ -139,6 +139,7 @@ run_deploy() {
     install_victron
     install_nut_power
     install_renogy
+    install_heartbeat
     save_settings
     save_fleet_state
     show_summary
