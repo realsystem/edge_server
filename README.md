@@ -81,8 +81,11 @@ Requires Python 3.10+. The wrapper script creates a venv automatically.
 ## Manual Setup Flow
 
 ```
-Fresh Ubuntu Server → initial-setup.sh → reboot → deploy-edge-server.sh
+Fresh Ubuntu Server → (optional: initial-setup.sh → reboot) → deploy-edge-server.sh
 ```
+
+For a regular mini PC the deploy script alone is enough; `initial-setup.sh` is only for the three
+optional jobs listed in step 3.
 
 ## 1. Install Ubuntu Server
 
@@ -98,17 +101,28 @@ Fresh Ubuntu Server → initial-setup.sh → reboot → deploy-edge-server.sh
 - **Power On AC** → Always On (auto-boot after power loss)
 - **Enable VT-x** (virtualization)
 
-## 3. Run Initial Setup
+## 3. Initial Setup (optional)
+
+**Most machines can skip this step** and go straight to the deploy script. `deploy-edge-server.sh`
+refreshes the package lists, installs everything it needs itself (curl, git, Docker, Tailscale, ...) and
+keeps the system patched through unattended-upgrades. `initial-setup.sh` does three things on top, each
+of which you can do another way:
+
+| It can | Skip it if |
+|---|---|
+| Write a **static IP** (netplan; asks, or `STATIC_IP`, `GATEWAY`, `DNS`) | the router hands out a fixed address (a DHCP reservation works as well) |
+| **Format an external drive** for recordings (ext4, **erases it**) and print its UUID for `EXTERNAL_DRIVE_UUID` | the drive is already formatted (the deploy lists the drives and mounts it by UUID), or you have no external drive |
+| Run a full `apt upgrade` and add `parted` and `wget` | you don't need them (the deploy needs neither) |
+
+On OpenMediaVault it does none of the network and drive work (OMV owns both). To use it:
 
 ```bash
 ssh user@<laptop-ip>
 # Copy scripts to server first, then:
 chmod +x initial-setup.sh deploy-edge-server.sh
 sudo ./initial-setup.sh
-sudo reboot
+sudo reboot     # needed for a new static IP; reconnect at that address
 ```
-
-This handles: system updates, static IP config, external drive formatting.
 
 ## 4. Configure Secrets
 
@@ -805,7 +819,7 @@ results appear only in `/audit`.
 - `bootstrap.sh` — Python deployment orchestrator with progress display, rollback support
 
 **Target scripts (run on the Ubuntu or Debian server via SSH):**
-- `initial-setup.sh` — System setup (static IP, Docker, storage)
+- `initial-setup.sh` — Optional first step: static IP, formatting an external drive, a full `apt upgrade` (the deploy installs Docker and everything else itself)
 - `deploy-edge-server.sh` — Deploy the stack (Frigate, Tailscale, firewall, Telegram bot; optional Home Assistant, MQTT). An outline that runs the steps in `lib/` (one file per area; `lib/os/` holds what differs between Ubuntu and Debian)
 - `tools/fleet.py` — reads and checks the optional `fleet.yaml` (or signed registry) for the deploy script (`examples/fleet.*.yaml`)
 - `telegram-bot/governance.py` — host actions through the Autonomy policy check and action gateway, with an audit log (`/audit`)
