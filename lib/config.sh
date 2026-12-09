@@ -171,6 +171,15 @@ MD_ALERT="${MD_ALERT:-false}"
 # and lets turbo work again.
 CPU_NO_TURBO="${CPU_NO_TURBO:-false}"
 
+# Outside-monitor heartbeat (lib/heartbeat.sh), off unless asked for. HEARTBEAT_URL_FILE is a file
+# (mode 600) with the monitor's push URL; only its path, the name and the key are saved in
+# deploy.env, never the URL. HEARTBEAT_NAME labels the message; HEARTBEAT_URL_KEY picks a line
+# when the file has several.
+HEARTBEAT="${HEARTBEAT:-false}"
+HEARTBEAT_URL_FILE="${HEARTBEAT_URL_FILE:-}"
+HEARTBEAT_NAME="${HEARTBEAT_NAME:-}"
+HEARTBEAT_URL_KEY="${HEARTBEAT_URL_KEY:-}"
+
 # Recordings folder (lib/recordings.sh). STORAGE_MIGRATE: when EDGE_STORAGE_DIR changes, move the
 # recordings already there to the new folder (true), leave them (false), or ask (empty; batch
 # runs leave them with a warning). FRIGATE_SHARE=true publishes the recordings on OpenMediaVault
