@@ -4,7 +4,7 @@ Automated provisioning for an Ubuntu- or Debian-based edge server running Frigat
 
 ## Prerequisites
 
-- Ubuntu Server 22.04+ or Debian 12+ (OpenMediaVault included: see the README on laptop or server, and on what is left to OMV)
+- Ubuntu Server 22.04, 24.04 or 26.04 LTS, or Debian 12+ (OpenMediaVault included: see the README on laptop or server, and on what is left to OMV)
 - Minimum 4GB RAM (8GB recommended for Frigate)
 - External USB drive for video storage (recommended)
 - Network connectivity
@@ -36,7 +36,7 @@ sudo -E ./deploy-edge-server.sh
 | `EXTERNAL_DRIVE_UUID` | UUID of external storage drive | (prompted) |
 | `LOCAL_SUBNET` | Allowed subnet for firewall | (detected from the ethernet interface) |
 | `TIMEZONE` | Server timezone | the zone the machine is already set to, else `UTC` |
-| `HA_HOST`, `HA_PORT` | Home Assistant the bot's `/status` pings (empty `HA_HOST` = off) | `10.0.0.2`, `8123` (classic mode; fleet mode: the `ha` node at the site) |
+| `HA_HOST`, `HA_PORT` | Home Assistant the bot's `/status` pings (empty `HA_HOST` = off) | the address in `LEGACY_HA_HOST` (`lib/config.sh`), `8123` (classic mode; fleet mode: the `ha` node at the site) |
 | `--config FILE --node NAME` | Fleet mode: settings from the node's entry in a fleet file (see the README) | off |
 | `MQTT_USER` | MQTT broker username | `admin` |
 | `MQTT_PASS` | MQTT broker password | (auto-generated) |

@@ -81,12 +81,15 @@ Requires Python 3.10+. The wrapper script creates a venv automatically.
 ## Manual Setup Flow
 
 ```
-Fresh Ubuntu Server → initial-setup.sh → reboot → deploy-edge-server.sh
+Fresh Ubuntu Server → (optional: initial-setup.sh → reboot) → deploy-edge-server.sh
 ```
+
+For a regular mini PC the deploy script alone is enough; `initial-setup.sh` is only for the three
+optional jobs listed in step 3.
 
 ## 1. Install Ubuntu Server
 
-- Download [Ubuntu Server 24.04](https://ubuntu.com/download/server)
+- Download [Ubuntu Server](https://ubuntu.com/download/server) 26.04 LTS (24.04 LTS also works)
 - Flash to USB with [balenaEtcher](https://etcher.balena.io/)
 - Install with:
   - **OpenSSH server enabled**
@@ -98,17 +101,28 @@ Fresh Ubuntu Server → initial-setup.sh → reboot → deploy-edge-server.sh
 - **Power On AC** → Always On (auto-boot after power loss)
 - **Enable VT-x** (virtualization)
 
-## 3. Run Initial Setup
+## 3. Initial Setup (optional)
+
+**Most machines can skip this step** and go straight to the deploy script. `deploy-edge-server.sh`
+refreshes the package lists, installs everything it needs itself (curl, git, Docker, Tailscale, ...) and
+keeps the system patched through unattended-upgrades. `initial-setup.sh` does three things on top, each
+of which you can do another way:
+
+| It can | Skip it if |
+|---|---|
+| Write a **static IP** (netplan; asks, or `STATIC_IP`, `GATEWAY`, `DNS`) | the router hands out a fixed address (a DHCP reservation works as well) |
+| **Format an external drive** for recordings (ext4, **erases it**) and print its UUID for `EXTERNAL_DRIVE_UUID` | the drive is already formatted (the deploy lists the drives and mounts it by UUID), or you have no external drive |
+| Run a full `apt upgrade` and add `parted` and `wget` | you don't need them (the deploy needs neither) |
+
+On OpenMediaVault it does none of the network and drive work (OMV owns both). To use it:
 
 ```bash
 ssh user@<laptop-ip>
 # Copy scripts to server first, then:
 chmod +x initial-setup.sh deploy-edge-server.sh
 sudo ./initial-setup.sh
-sudo reboot
+sudo reboot     # needed for a new static IP; reconnect at that address
 ```
-
-This handles: system updates, static IP config, external drive formatting.
 
 ## 4. Configure Secrets
 
@@ -152,8 +166,9 @@ switched back on later.
 
 ### Ubuntu or Debian, laptop or server
 
-The deploy script runs on **Ubuntu Server 22.04+** and **Debian 12+** (OpenMediaVault
-is Debian underneath). It stops on anything else before changing the machine. What
+The deploy script runs on **Ubuntu Server 22.04, 24.04 and 26.04 LTS** (there is no version check, so newer
+releases are not blocked; Docker's apt repository is chosen by release codename)
+and **Debian 12+** (OpenMediaVault is Debian underneath). It stops on anything else before changing the machine. What
 differs between the two (Docker's apt repository, the unattended-upgrades origins, a
 package or two) lives in `lib/os/ubuntu.sh` and `lib/os/debian.sh`.
 
@@ -268,13 +283,14 @@ Setup:
    `TELEGRAM_ALLOWED_IDS` (several ids: comma-separated) and run the deploy again.
 
 **Home Assistant check.** A server deployed the classic way (no fleet file, below) keeps
-checking Home Assistant at `10.0.0.2`, port 8123, as before, with nothing to configure.
+checking the Home Assistant at the address built into the script (`LEGACY_HA_HOST` in
+`lib/config.sh`), port 8123, as before, with nothing to configure.
 To change it, put `HA_HOST=<address>` (and `HA_PORT=<port>`) into `.telegram` and run the
 deploy; `HA_HOST=` (empty) switches the check off. With a fleet file the address comes
 from the `ha` node at the node's site instead, and no `ha` node means no check. `/status`
 shows two lines under Host, for example
-`home assistant 10.0.0.2 ping: 3/3 replies, avg 1 ms` and
-`home assistant 10.0.0.2:8123 HTTP 200 in 85 ms`. Lost pings, no answer or an HTTP 5xx
+`home assistant 192.168.1.20 ping: 3/3 replies, avg 1 ms` and
+`home assistant 192.168.1.20:8123 HTTP 200 in 85 ms`. Lost pings, no answer or an HTTP 5xx
 show up in the problem list on top (a 401/403 still counts as up). The ping is sent by
 the bot container itself; the deploy sets `net.ipv4.ping_group_range` for it so it
 needs no extra privileges. If the kernel refuses, the ping line says `n/a` and the
@@ -804,7 +820,7 @@ results appear only in `/audit`.
 - `bootstrap.sh` — Python deployment orchestrator with progress display, rollback support
 
 **Target scripts (run on the Ubuntu or Debian server via SSH):**
-- `initial-setup.sh` — System setup (static IP, Docker, storage)
+- `initial-setup.sh` — Optional first step: static IP, formatting an external drive, a full `apt upgrade` (the deploy installs Docker and everything else itself)
 - `deploy-edge-server.sh` — Deploy the stack (Frigate, Tailscale, firewall, Telegram bot; optional Home Assistant, MQTT). An outline that runs the steps in `lib/` (one file per area; `lib/os/` holds what differs between Ubuntu and Debian)
 - `tools/fleet.py` — reads and checks the optional `fleet.yaml` (or signed registry) for the deploy script (`examples/fleet.*.yaml`)
 - `telegram-bot/governance.py` — host actions through the Autonomy policy check and action gateway, with an audit log (`/audit`)
