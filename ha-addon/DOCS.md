@@ -13,6 +13,7 @@ The bot of a Home Assistant OS node, packaged as an add-on. HAOS cannot run our 
 | `restart_addons` | Add-on slugs `/restart` and `/logs` may name besides `core`, e.g. `core_mosquitto` |
 | `peer_grants` | What fleet peers may ask of this node, e.g. `edge-1:restart=core,reboot`; empty = nothing |
 | `fleet_file` | The fleet file, default `/share/autonomy/fleet.yaml` (the add-on reads `/share`) |
+| `field_station_url` | Optional. Where this node's Autonomy Field Station add-on serves its read-only status, e.g. `http://<station hostname>:8099/status.json` (the hostname is on the station add-on's Info page). Turns on `/farm` and the "Field Station not reporting" alert |
 
 On first start the add-on creates the node's signing key and prints its public key in the log; add it to the fleet file as this node's `public_key`.
 

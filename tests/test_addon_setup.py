@@ -72,6 +72,9 @@ def test_the_restartable_names_are_written_as_a_compose_file_the_bot_reads(tmp_p
         ({"allowed_ids": "alice"}, "allowed_ids"),
         ({"node": "Pi 1"}, "node must be"),
         ({"restart_addons": ["../x"]}, "restart_addons"),
+        ({"field_station_url": "file:///etc/passwd"}, "field_station_url"),
+        ({"field_station_url": "http://host:8099/other"}, "field_station_url"),
+        ({"field_station_url": "http://user@host:8099/status.json"}, "field_station_url"),
     ],
 )
 def test_bad_options_stop_the_start_with_a_reason(tmp_path, over, message):
@@ -145,3 +148,11 @@ def test_the_bot_reads_the_written_services(tmp_path):
     _, data = run(tmp_path)
     cfg = bot.Config(token=BOT_TOKEN, app_dir=data / "app")
     assert bot.compose_services(cfg) == ["core", "core_mosquitto"]
+
+
+def test_the_field_station_url_reaches_the_bot_and_is_off_by_default(tmp_path):
+    _, data = run(tmp_path)
+    assert env_of(data)["FARM_STATUS_URL"] == ""
+    url = "http://abc123-autonomy-station:8099/status.json"
+    _, data = run(tmp_path, field_station_url=url)
+    assert env_of(data)["FARM_STATUS_URL"] == url

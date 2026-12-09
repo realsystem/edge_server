@@ -1,7 +1,8 @@
 """/farm: what the Field Station cell last saw (Autonomy M10). Read only, standard library only.
 
 The cell (autonomy-core, ``autonomy station run``) writes a small ``status.json`` next to its event
-log. This module reads that file and formats it for Telegram. It never opens the event log, never
+log and can also serve it read-only (``GET /status.json``, the Home Assistant add-on does). This
+module reads that file or URL and formats it for Telegram. It never opens the event log, never
 talks to Home Assistant and has no way to change anything: if the file is missing, old or broken
 it says so instead of guessing.
 """
@@ -11,6 +12,8 @@ from __future__ import annotations
 import json
 import re
 import time
+import urllib.error
+import urllib.request
 from collections.abc import Callable
 from dataclasses import dataclass
 from pathlib import Path
@@ -41,21 +44,51 @@ def _num(state: str) -> str:
     return f"{v:.0f}" if v == int(v) and abs(v) >= 100 else f"{v:g}"
 
 
-def load(path: Path) -> dict[str, Any] | None:
+MAX_STATUS_BYTES = 1_000_000
+FETCH_TIMEOUT_S = 3.0
+
+
+class _NoRedirect(urllib.request.HTTPRedirectHandler):
+    def redirect_request(self, *args: Any, **kwargs: Any) -> None:  # noqa: ARG002
+        return None  # the station never redirects; following one could reach somewhere else
+
+
+def is_url(source: Path | str) -> bool:
+    return isinstance(source, str) and source.lower().startswith(("http://", "https://"))
+
+
+def _fetch(url: str) -> str:
+    """GET the cell's status document. http and https only, no redirects, small, short timeout."""
+    opener = urllib.request.build_opener(_NoRedirect)
+    with opener.open(url, timeout=FETCH_TIMEOUT_S) as r:
+        raw: bytes = r.read(MAX_STATUS_BYTES + 1)
+    if len(raw) > MAX_STATUS_BYTES:
+        raise ValueError("status document too large")
+    return raw.decode("utf-8")
+
+
+def load(source: Path | str) -> dict[str, Any] | None:
+    """Read the status document from a file, or from an http(s) URL. None when unreadable."""
     try:
-        doc = json.loads(path.read_text(encoding="utf-8"))
-    except (OSError, ValueError):
+        if isinstance(source, str):
+            if not is_url(source):
+                return None  # only a URL may be a string: never open an arbitrary scheme
+            text = _fetch(source)
+        else:
+            text = source.read_text(encoding="utf-8")
+        doc = json.loads(text)
+    except (OSError, ValueError, urllib.error.URLError):
         return None
     return doc if isinstance(doc, dict) and isinstance(doc.get("entities"), dict) else None
 
 
 def farm_text(
-    path: Path, now: Callable[[], float] = time.time, stale_after: float = STALE_AFTER_S
+    path: Path | str, now: Callable[[], float] = time.time, stale_after: float = STALE_AFTER_S
 ) -> str:
     doc = load(path)
     if doc is None:
         return (
-            "The Field Station cell has not reported: no readable status file. "
+            "The Field Station cell has not reported: no readable status file or endpoint. "
             "Is the cell running? (autonomy station run)"
         )
     t = now()
