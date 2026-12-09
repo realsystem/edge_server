@@ -1440,6 +1440,33 @@ class TestRedeployResult:
         for w in words:
             assert w in text
 
+    @pytest.mark.parametrize(
+        "data,words",
+        [
+            (
+                {"status": "ok", "from": "1.2", "to": "1.3", "tag": "v1.3"},
+                ["Updated this add-on", "1.2", "release v1.3 (1.3)"],
+            ),
+            (
+                {"status": "ok", "from": "1.3", "to": "1.3", "tag": "v1.3"},
+                ["Already on the newest release (v1.3)"],
+            ),
+            (
+                {"status": "refused", "detail": "CI failed on the new version"},
+                ["Update not started", "CI failed"],
+            ),
+            (
+                {"status": "failed", "detail": "the add-on did not update in time"},
+                ["❌", "Update failed", "add-on's log"],
+            ),
+        ],
+    )
+    def test_wording_of_the_add_on_update(self, data, words):
+        text = bot.format_redeploy_result({**data, "platform": "haos"})
+        for w in words:
+            assert w in text
+        assert "edge-server-deploy.log" not in text  # that file only exists on a Linux host
+
     def test_result_names_the_release_tag(self):
         text = bot.format_redeploy_result(
             {"status": "ok", "from": "a" * 40, "to": "b" * 40, "tag": "v1.2"}

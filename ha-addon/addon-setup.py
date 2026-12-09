@@ -70,6 +70,11 @@ def validate(opts: dict) -> dict:
             "field_station_url must look like http://<station add-on hostname>:8099/status.json "
             "(the hostname is on the Autonomy Field Station add-on's Info page)"
         )
+    repo = str(opts.get("release_repo", "")).strip() or "realsystem/edge_server"
+    if not re.fullmatch(r"[A-Za-z0-9._-]+/[A-Za-z0-9._-]+", repo):
+        raise SetupError(
+            "release_repo must look like owner/repo (where /redeploy looks for release tags)"
+        )
     secret = re.sub(r"[\s=-]", "", str(opts.get("owner_totp_secret", ""))).upper()
     return {
         "token": token,
@@ -79,6 +84,7 @@ def validate(opts: dict) -> dict:
         "secret": secret,
         "peer_grants": str(opts.get("peer_grants", "")).strip(),
         "station_url": station,
+        "release_repo": repo,
         "fleet_file": str(opts.get("fleet_file", "/share/autonomy/fleet.yaml")),
     }
 
@@ -125,6 +131,9 @@ def setup(options: Path, data: Path, run_fleet=subprocess.run) -> list[str]:
         "EDGE_NODE": v["node"],
         "PEER_GRANTS": v["peer_grants"],
         "FARM_STATUS_URL": v["station_url"],  # the Field Station add-on's read-only /status.json
+        "RELEASE_REPO": v[
+            "release_repo"
+        ],  # /redeploy: GitHub repository whose release tags are installed
         "FRIGATE_URL": "",  # a Home Assistant node has no Frigate
         "HA_HOST": "homeassistant",
         "STORAGE_PATH": str(data),

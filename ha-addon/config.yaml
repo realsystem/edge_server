@@ -26,6 +26,7 @@ options:
   peer_grants: ""
   fleet_file: /share/autonomy/fleet.yaml
   field_station_url: ""
+  release_repo: ""
 schema:
   telegram_bot_token: password
   allowed_ids: str
@@ -36,3 +37,4 @@ schema:
   peer_grants: str?
   fleet_file: str?
   field_station_url: str?
+  release_repo: str?

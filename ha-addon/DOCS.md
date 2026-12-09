@@ -14,6 +14,7 @@ The bot of a Home Assistant OS node, packaged as an add-on. HAOS cannot run our 
 | `peer_grants` | What fleet peers may ask of this node, e.g. `edge-1:restart=core,reboot`; empty = nothing |
 | `fleet_file` | The fleet file, default `/share/autonomy/fleet.yaml` (the add-on reads `/share`) |
 | `field_station_url` | Optional. Where this node's Autonomy Field Station add-on serves its read-only status, e.g. `http://<station hostname>:8099/status.json` (the hostname is on the station add-on's Info page). Turns on `/farm` and the "Field Station not reporting" alert |
+| `release_repo` | GitHub `owner/repo` whose release tags `/redeploy` installs, default `realsystem/edge_server` |
 
 On first start the add-on creates the node's signing key and prints its public key in the log; add it to the fleet file as this node's `public_key`.
 
@@ -24,5 +25,6 @@ On first start the add-on creates the node's signing key and prints its public k
 ## Notes
 
 - Add-on options are visible to the Supervisor and can end up in backups: encrypt your Home Assistant backups.
-- There is no `/redeploy`: Home Assistant updates the add-on.
+- `/redeploy <code>` updates this add-on (same authenticator code, replay record and audit as `/reboot`). It reads the newest release tag (`vX.Y`) of `release_repo` on GitHub, requires green CI on it, reloads the Supervisor's add-on stores and updates only if the store offers exactly that release: **the add-on's `version` in the store must be `X.Y` for tag `vX.Y`**. Otherwise it says why and changes nothing. The Supervisor replaces the container, and the new one reports the result. There is no automatic rollback: a version that does not start cannot report, and its peers see the node go silent. Restore from the partial backup Home Assistant makes of add-ons before updating, if enabled.
+- The update needs the add-on to be installed from a store repository that publishes versions (not a copy in `/addons/local`, which the Supervisor never offers updates for).
 - No Frigate and no camera checks (`FRIGATE_URL` is empty); /status shows Home Assistant, the host and the Supervisor-restartable names.
