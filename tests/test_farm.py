@@ -7,6 +7,8 @@ import json
 import sys
 from pathlib import Path
 
+import pytest
+
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent / "telegram-bot"))
 import farm
@@ -304,3 +306,111 @@ class TestWatcher:
             default.farm_stale,
             default.farm_alert_station,
         ) == ("", 0, 120.0, True)
+
+
+class TestUrlSource:
+    """The cell can be another add-on: /farm and the alerts read its GET /status.json."""
+
+    @staticmethod
+    def serve(handler_body, status=200, redirect=None):
+        import http.server
+        import threading
+
+        class H(http.server.BaseHTTPRequestHandler):
+            hits = 0
+
+            def do_GET(self):  # noqa: N802
+                type(self).hits += 1
+                if redirect:
+                    self.send_response(302)
+                    self.send_header("Location", redirect)
+                    self.end_headers()
+                    return
+                self.send_response(status)
+                self.end_headers()
+                self.wfile.write(handler_body)
+
+            def log_message(self, *a):
+                pass
+
+        srv = http.server.ThreadingHTTPServer(("127.0.0.1", 0), H)
+        threading.Thread(target=srv.serve_forever, daemon=True).start()
+        return srv, f"http://127.0.0.1:{srv.server_address[1]}/status.json"
+
+    def test_reads_a_url(self):
+        srv, url = self.serve(json.dumps(doc()).encode())
+        try:
+            d = farm.load(url)
+            assert d is not None and "sensor.ws90_temperature" in d["entities"]
+            assert "WS90 temperature: 35 °C" in farm.farm_text(url, lambda: NOW)
+        finally:
+            srv.shutdown()
+
+    @pytest.mark.parametrize(
+        "body,status",
+        [
+            (b"not json", 200),
+            (b"[]", 200),
+            (b'{"entities": 1}', 200),
+            (b"{}", 503),
+            (b"x" * 1_100_000, 200),
+        ],
+    )
+    def test_bad_answers_mean_not_reporting(self, body, status):
+        srv, url = self.serve(body, status=status)
+        try:
+            assert farm.load(url) is None
+            assert "has not reported" in farm.farm_text(url, lambda: NOW)
+        finally:
+            srv.shutdown()
+
+    def test_an_unreachable_station_is_not_reporting(self):
+        assert farm.load("http://127.0.0.1:9/status.json") is None
+
+    def test_redirects_are_not_followed(self):
+        target, target_url = self.serve(json.dumps(doc()).encode())
+        srv, url = self.serve(b"", redirect=target_url)
+        try:
+            assert farm.load(url) is None
+        finally:
+            srv.shutdown()
+            target.shutdown()
+
+    @pytest.mark.parametrize(
+        "source", ["file:///etc/passwd", "ftp://x/y", "/etc/passwd", "status.json"]
+    )
+    def test_a_string_that_is_not_http_is_never_opened(self, source):
+        assert farm.load(source) is None
+
+    def test_env_url_wins_over_file_and_must_be_http(self):
+        base = {"TELEGRAM_BOT_TOKEN": TOKEN, "TELEGRAM_ALLOWED_IDS": "1001"}
+        url = "http://station.example:8099/status.json"
+        cfg = bot.Config.from_env({**base, "FARM_STATUS_URL": url, "FARM_STATUS_FILE": "/x.json"})
+        assert cfg.farm_status == url
+        with pytest.raises(ValueError):
+            bot.Config.from_env({**base, "FARM_STATUS_URL": "file:///x"})
+
+    def test_farm_command_and_alert_work_from_a_url(self, telegram, frigate, host):
+        srv, url = self.serve(json.dumps(doc()).encode())
+        (host / "status").mkdir(exist_ok=True)
+        b = make_bot(
+            telegram,
+            frigate,
+            host,
+            status_dir=host / "status",
+            alert_repeat=3600.0,
+            alert_free_percent=0,
+            alert_confirm=2,
+            farm_status=url,
+            farm_alert_confirm=1,
+        )
+        b.clock = lambda: NOW
+        try:
+            send(b, "/farm")
+            assert "WS90 temperature: 35 °C" in telegram.texts()[-1]
+            assert [m for m in b.watch_messages(T0) if "Field Station" in m] == []
+        finally:
+            srv.shutdown()
+        # the station goes away: the "not reporting" alert fires through the same path
+        out = [m for m in b.watch_messages(T0 + 10) if "Field Station" in m]
+        assert len(out) == 1 and "no readable status" in out[0]

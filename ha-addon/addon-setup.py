@@ -64,6 +64,12 @@ def validate(opts: dict) -> dict:
             raise SetupError(
                 f"restart_addons: '{slug}' is not an add-on slug (see the add-on's page, e.g. core_mosquitto)"
             )
+    station = str(opts.get("field_station_url", "")).strip()
+    if station and not re.fullmatch(r"https?://[A-Za-z0-9._-]+(:\d{1,5})?/status\.json", station):
+        raise SetupError(
+            "field_station_url must look like http://<station add-on hostname>:8099/status.json "
+            "(the hostname is on the Autonomy Field Station add-on's Info page)"
+        )
     secret = re.sub(r"[\s=-]", "", str(opts.get("owner_totp_secret", ""))).upper()
     return {
         "token": token,
@@ -72,6 +78,7 @@ def validate(opts: dict) -> dict:
         "addons": addons,
         "secret": secret,
         "peer_grants": str(opts.get("peer_grants", "")).strip(),
+        "station_url": station,
         "fleet_file": str(opts.get("fleet_file", "/share/autonomy/fleet.yaml")),
     }
 
@@ -117,6 +124,7 @@ def setup(options: Path, data: Path, run_fleet=subprocess.run) -> list[str]:
         "OWNER_TOTP_SECRET": v["secret"],
         "EDGE_NODE": v["node"],
         "PEER_GRANTS": v["peer_grants"],
+        "FARM_STATUS_URL": v["station_url"],  # the Field Station add-on's read-only /status.json
         "FRIGATE_URL": "",  # a Home Assistant node has no Frigate
         "HA_HOST": "homeassistant",
         "STORAGE_PATH": str(data),

@@ -144,6 +144,17 @@ VERIFY_INTERVAL = 30.0  # how often executed actions are checked against their e
 # ---------------------------------------------------------------------------
 
 
+def farm_status_source(env: Mapping[str, str]) -> Path | str | None:
+    """Where /farm reads the Field Station cell's status: FARM_STATUS_URL (the cell's read-only
+    ``GET /status.json``, used when the cell is another add-on) wins over FARM_STATUS_FILE."""
+    url = env.get("FARM_STATUS_URL", "").strip()
+    if url:
+        if not url.lower().startswith(("http://", "https://")):
+            raise ValueError("FARM_STATUS_URL must start with http:// or https://")
+        return url
+    return Path(env["FARM_STATUS_FILE"]) if env.get("FARM_STATUS_FILE") else None
+
+
 @dataclass
 class Config:
     token: str
@@ -183,7 +194,9 @@ class Config:
     # fleet control plane (controlplane.py): on only when the host wrote status_dir/fleet.json
     control_key: Path = Path("/run/edge/node.key")
     control_state: Path = Path("/state")
-    farm_status: Path | None = None  # Field Station cell's status.json; /farm is off without it
+    farm_status: Path | str | None = (
+        None  # the cell's status.json (Path) or its http(s) URL; /farm is off without it
+    )
     farm_stale: float = 120.0  # seconds without a status update before "not reporting"
     farm_alert_station: bool = True  # alert when the cell stops reporting or loses Home Assistant
     peer_grants: str = (
@@ -297,7 +310,7 @@ class Config:
             status_dir=Path(env.get("STATUS_DIR", str(cls.status_dir))),
             control_key=Path(env.get("CONTROL_KEY", str(cls.control_key))),
             control_state=Path(env.get("CONTROL_STATE", str(cls.control_state))),
-            farm_status=Path(env["FARM_STATUS_FILE"]) if env.get("FARM_STATUS_FILE") else None,
+            farm_status=farm_status_source(env),
             farm_stale=max(10.0, float(env.get("FARM_STALE_SECONDS", cls.farm_stale))),
             farm_alert_station=env.get("FARM_ALERT_STATION", "true").lower() != "false",
             farm_alert_confirm=max(0, int(env.get("FARM_ALERT_CONFIRM", cls.farm_alert_confirm))),
@@ -1484,7 +1497,8 @@ class Bot:
     def cmd_farm(self, chat_id: int) -> None:
         if self.cfg.farm_status is None:
             self.reply(
-                chat_id, "/farm is off: this node has no Field Station cell (FARM_STATUS_FILE)."
+                chat_id,
+                "/farm is off: this node has no Field Station cell (FARM_STATUS_URL or FARM_STATUS_FILE).",
             )
             return
         try:

@@ -25,6 +25,7 @@ options:
   restart_addons: []
   peer_grants: ""
   fleet_file: /share/autonomy/fleet.yaml
+  field_station_url: ""
 schema:
   telegram_bot_token: password
   allowed_ids: str
@@ -34,3 +35,4 @@ schema:
     - str
   peer_grants: str?
   fleet_file: str?
+  field_station_url: str?
