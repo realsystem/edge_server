@@ -32,7 +32,7 @@ Deploy scripts and a Telegram bot for unattended Frigate NVR + Tailscale nodes (
 ## Gotchas
 - The `autonomy-core` commit is pinned in four places: `pyproject.toml`, `requirements.txt`, `telegram-bot/Dockerfile` (`AUTONOMY_CORE_REF`) and `ha-addon/Dockerfile`. A test (`test_library_pins_agree`) checks all four and that both images install the `[cedar]` extra. Pinned to the commit of the `core-v0.7.0` tag. `lab/lab.sh` expects the `autonomy` repo next to this one (or use `--pinned`).
 - Never commit `.telegram`, `.cam`, `.env`, `*.enc` or `deploy.env`. CI runs `autonomy secrets scan . --allowlist .secrets-allowlist` and gitleaks; test data that looks like a secret goes in `.secrets-allowlist`.
-- `/redeploy` installs only the newest release tag (`vX.Y`) that has green CI, so a merge to `main` reaches no running node until a tag is cut (newest on 23 Nov 2026: v1.2, from 2 Nov).
+- `/redeploy` installs only the newest release tag (`vX.Y`) that has green CI, so a merge to `main` reaches no running node until a tag is cut. On a HAOS add-on node `/redeploy` is handled by `ha-addon/supervisor-helper.py` (tag + green CI, then the Supervisor updates the add-on); it only works when the add-on store's version equals the release number (`vX.Y` -> `X.Y`), see `ha-addon/DOCS.md` (newest on 23 Nov 2026: v1.2, from 2 Nov).
 - On OpenMediaVault the deploy leaves firewall, mounts, time zone and updates to OMV on purpose (`lib/platform.sh`).
 - The full pytest run is about 4 minutes with no single slow test; run per file while iterating.
 - A weekly CI run pulls `frigate:stable`, so a new Frigate release can break "Frigate accepts generated configs" without any code change.

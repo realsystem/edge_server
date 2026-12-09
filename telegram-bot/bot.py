@@ -986,6 +986,17 @@ def format_redeploy_result(data: dict) -> str:
     detail = str(data.get("detail") or "").strip()
     tag = str(data.get("tag") or "").strip()
     release = f"release {tag} ({new})" if tag else new
+    if data.get("platform") == "haos":  # the add-on's update through the Supervisor
+        if status == "ok":
+            if old == new:
+                return f"✅ Already on the newest release ({tag or new}); nothing to update."
+            return f"✅ Updated this add-on: {old} → {release}. It restarted and is running."
+        if status == "refused":
+            return f"Update not started: {detail or 'unknown reason'}."
+        return (
+            f"❌ Update failed ({detail or 'unknown reason'}). Check this add-on's log and the "
+            "Supervisor in Home Assistant; the node may still be on the old version."
+        )
     if status == "ok":
         if old == new:
             return f"✅ Redeployed. Already on the latest version ({release}); settings re-applied."

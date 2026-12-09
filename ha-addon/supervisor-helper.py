@@ -8,6 +8,15 @@ the same part with the Supervisor API, with the same files, the same refusals an
   restart-request  {"service": name}  ->  restart-result    core, or an add-on slug from SERVICES
   logs-request     {"service","lines"} -> logs-output.txt + logs-result (passwords removed)
   reboot           (empty file)       ->  POST /host/reboot
+  redeploy         (empty file)       ->  update this add-on, see below
+
+/redeploy (the bot's TOTP-gated command) updates this add-on: it finds the newest release tag
+(vX.Y or vX.Y.Z) of RELEASE_REPO on GitHub, requires green CI on it, asks the Supervisor to reload its
+add-on stores, and updates only when the store offers exactly that release (add-on version X.Y for
+tag vX.Y). Then the Supervisor replaces this container, so the outcome is written by the NEW helper
+at its start from the ``redeploy-pending`` marker. The bot's redeploy-notify marker survives the
+restart and reports it. A new version that does not start cannot report anything: peers see the
+node go silent. Nothing is rolled back by this helper; the Supervisor keeps no previous version.
 
 It accepts nothing but names from SERVICES (set by the add-on from its options), never follows a
 symbolic link, consumes each request before acting so it cannot loop, and redacts logs with the
@@ -22,6 +31,7 @@ from __future__ import annotations
 import importlib.util
 import json
 import os
+import re
 import sys
 import time
 import urllib.error
@@ -35,6 +45,11 @@ RESTART_WAIT = 180.0
 POLL = 3.0
 LOOP = 1.0
 DEFAULT_LINES, MAX_LINES, MAX_LOG_BYTES = 100, 1000, 1_000_000
+RELEASE_TAG = re.compile(r"^v([0-9]+)\.([0-9]+)(?:\.([0-9]+))?$")  # the same rule as lib/config.sh
+REPO_SLUG = re.compile(r"^[A-Za-z0-9._-]+/[A-Za-z0-9._-]+$")
+DEFAULT_RELEASE_REPO = "realsystem/edge_server"
+PENDING_MAX_AGE = 900.0  # a new add-on version that has not appeared after this long failed
+UPDATE_CALL_TIMEOUT = 120.0
 
 
 def load_host_helper() -> Any:
@@ -74,6 +89,63 @@ class Supervisor:
             raise OSError(f"the Supervisor did not answer: {exc}") from exc
 
 
+class GitHub:
+    """The two read-only GitHub API calls the update makes. Tests replace it."""
+
+    def get(self, path: str, timeout: float = 20.0) -> tuple[int, str]:
+        req = urllib.request.Request(
+            "https://api.github.com" + path,
+            headers={"Accept": "application/vnd.github+json", "User-Agent": "edge-server-addon"},
+        )
+        try:
+            with urllib.request.urlopen(req, timeout=timeout) as resp:  # noqa: S310 - https only
+                return resp.status, resp.read().decode("utf-8", "replace")
+        except urllib.error.HTTPError as exc:
+            return exc.code, exc.read().decode("utf-8", "replace")
+        except (urllib.error.URLError, OSError) as exc:
+            raise OSError(f"GitHub did not answer: {exc}") from exc
+
+
+def newest_release(tags: object) -> tuple[str, str] | None:
+    """(tag, commit sha) of the highest vX.Y[.Z] among the API's tag list. Nothing else can win:
+    a branch, "v1.0-rc1" or a tag with a malformed commit never matches."""
+    best: tuple[tuple[int, int, int], str, str] | None = None
+    for item in tags if isinstance(tags, list) else []:
+        if not isinstance(item, dict):
+            continue
+        name = item.get("name")
+        commit = item.get("commit")
+        sha = commit.get("sha") if isinstance(commit, dict) else None
+        match = RELEASE_TAG.match(name) if isinstance(name, str) else None
+        if not match or not isinstance(sha, str) or not re.fullmatch(r"[0-9a-f]{40}", sha):
+            continue
+        key = (int(match[1]), int(match[2]), int(match[3] or 0))
+        if best is None or key > best[0]:
+            best = (key, name, sha)
+    return (best[1], best[2]) if best else None
+
+
+def ci_state(runs: object) -> str:
+    """success, pending, failure or none from a check-runs answer (same rule as lib/redeploy.sh)."""
+    items = runs.get("check_runs") if isinstance(runs, dict) else None
+    if not isinstance(items, list):
+        return "unreachable"
+    if not items:
+        return "none"
+    if any(not isinstance(r, dict) or r.get("status") != "completed" for r in items):
+        return "pending"
+    if any(r.get("conclusion") not in ("success", "skipped", "neutral") for r in items):
+        return "failure"
+    return "success"
+
+
+CI_REFUSALS = {
+    "pending": "CI is still running on the new version, try again in a few minutes",
+    "failure": "CI failed on the new version",
+    "none": "no CI results for the new version yet",
+}
+
+
 def restart_path(service: str) -> str:
     return "/core/restart" if service == "core" else f"/addons/{service}/restart"
 
@@ -102,9 +174,15 @@ class Helper:
         services: list[str],
         sleep: Callable[[float], None] = time.sleep,
         clock: Callable[[], float] = time.monotonic,
+        github: GitHub | None = None,
+        release_repo: str = DEFAULT_RELEASE_REPO,
+        wall: Callable[[], float] = time.time,
     ) -> None:
         self.host, self.sup, self.services = host, sup, services
         self.sleep, self.clock = sleep, clock
+        self.github = github or GitHub()
+        self.release_repo = release_repo
+        self.wall = wall
 
     def pick(self, request: dict | None) -> tuple[str | None, str]:
         name = request.get("service") if request else None
@@ -170,8 +248,141 @@ class Helper:
         except OSError:
             pass  # the bot's own timer tells the owner it did not happen
 
+    # -- update this add-on (the bot's /redeploy) ---------------------------------------------
+
+    def _refuse(self, detail: str, **extra: Any) -> None:
+        self.host.write_result("redeploy", "refused", detail=detail, platform="haos", **extra)
+
+    def _self_info(self) -> dict:
+        status, text = self.sup.call("GET", "/addons/self/info", 15)
+        if status != 200:
+            raise OSError(f"the Supervisor answered {status}")
+        data = json.loads(text).get("data")
+        if not isinstance(data, dict):
+            raise ValueError("no add-on data in the answer")
+        return data
+
+    def redeploy(self) -> None:
+        pending = self.host.requests_dir() / "redeploy-pending"
+        self.host.remove_request(self.host.requests_dir() / "redeploy")  # first: never seen twice
+        if not REPO_SLUG.match(self.release_repo):
+            self._refuse("the release repository is not set up")
+            return
+        try:
+            status, text = self.github.get(f"/repos/{self.release_repo}/tags?per_page=100")
+            tags = json.loads(text) if status == 200 else None
+            if tags is None:
+                self._refuse(f"cannot read the release tags on GitHub (answered {status})")
+                return
+            found = newest_release(tags)
+            if found is None:
+                self._refuse("no release tag (like v1.0) exists on GitHub yet")
+                return
+            tag, sha = found
+            status, text = self.github.get(
+                f"/repos/{self.release_repo}/commits/{sha}/check-runs?per_page=100"
+            )
+            state = ci_state(json.loads(text)) if status == 200 else "unreachable"
+            if state != "success":
+                self._refuse(
+                    CI_REFUSALS.get(state, f"cannot check CI on GitHub ({state})"), tag=tag
+                )
+                return
+        except (OSError, ValueError) as exc:
+            self._refuse(f"cannot check the release on GitHub: {str(exc)[:150]}")
+            return
+        try:
+            self.sup.call("POST", "/store/reload", 120)
+            info = self._self_info()
+        except (OSError, ValueError, AttributeError) as exc:
+            self._refuse(f"cannot ask the Supervisor about this add-on: {str(exc)[:150]}", tag=tag)
+            return
+        current, offered = str(info.get("version", "")), str(info.get("version_latest", ""))
+        slug = str(info.get("slug", ""))
+        if not self.host.NAME_RE.match(slug):
+            self._refuse("the Supervisor did not give this add-on's name", tag=tag)
+            return
+        wanted = tag[1:]  # v1.3 -> 1.3: the add-on's version number follows the release tag
+        if not info.get("update_available") or offered == current:
+            if current == wanted:
+                self.host.write_result(
+                    "redeploy",
+                    "ok",
+                    detail="already on the newest release",
+                    platform="haos",
+                    **{"from": current, "to": current, "tag": tag},
+                )
+            else:
+                self._refuse(
+                    f"the add-on store offers no update (this is {current}; newest release is {tag})",
+                    tag=tag,
+                )
+            return
+        if offered != wanted:
+            self._refuse(
+                f"the store offers {offered} but the newest release with green CI is {tag}; "
+                "not updating to a version CI has not approved",
+                tag=tag,
+            )
+            return
+        self.host.write_atomic(
+            pending,
+            json.dumps({"from": current, "to": offered, "tag": tag, "at": self.wall()}),
+        )
+        try:
+            status, _ = self.sup.call("POST", f"/addons/{slug}/update", UPDATE_CALL_TIMEOUT)
+        except OSError:
+            return  # this container is probably being replaced: the new helper reports (check_pending)
+        if status != 200:
+            self.host.remove_request(pending)
+            self.host.write_result(
+                "redeploy",
+                "failed",
+                detail=f"the Supervisor answered {status} to the update",
+                platform="haos",
+                **{"from": current, "tag": tag},
+            )
+
+    def check_pending(self) -> None:
+        """After an update: the new helper sees a different version and reports it; if the version
+        never changes the update failed."""
+        pending_path = self.host.requests_dir() / "redeploy-pending"
+        try:
+            pending = json.loads(pending_path.read_text())
+            old, new, tag, at = pending["from"], pending["to"], pending["tag"], float(pending["at"])
+        except (OSError, ValueError, KeyError, TypeError):
+            if pending_path.exists():
+                self.host.remove_request(pending_path)  # unreadable: do not keep looking at it
+            return
+        try:
+            now_version = str(self._self_info().get("version", ""))
+        except (OSError, ValueError, AttributeError):
+            now_version = ""
+        if now_version and now_version != old:
+            self.host.remove_request(pending_path)
+            self.host.write_result(
+                "redeploy",
+                "ok",
+                detail="" if now_version == new else f"now on {now_version}",
+                platform="haos",
+                **{"from": old, "to": now_version, "tag": tag},
+            )
+        elif self.wall() - at > PENDING_MAX_AGE:
+            self.host.remove_request(pending_path)
+            self.host.write_result(
+                "redeploy",
+                "failed",
+                detail="the add-on did not update in time",
+                platform="haos",
+                **{"from": old, "tag": tag},
+            )
+
     def once(self) -> None:
         req = self.host.requests_dir()
+        if (req / "redeploy").exists():
+            self.redeploy()
+        if (req / "redeploy-pending").exists():
+            self.check_pending()
         if (req / "restart-request").exists():
             self.restart()
         if (req / "logs-request").exists():
@@ -203,6 +414,7 @@ def main() -> int:
         load_host_helper(),
         Supervisor(token, os.environ.get("SUPERVISOR_URL", "http://supervisor")),
         services,
+        release_repo=os.environ.get("RELEASE_REPO", DEFAULT_RELEASE_REPO),
     ).run()
     return 0
 
