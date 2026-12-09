@@ -283,13 +283,14 @@ Setup:
    `TELEGRAM_ALLOWED_IDS` (several ids: comma-separated) and run the deploy again.
 
 **Home Assistant check.** A server deployed the classic way (no fleet file, below) keeps
-checking Home Assistant at `10.0.0.2`, port 8123, as before, with nothing to configure.
+checking the Home Assistant at the address built into the script (`LEGACY_HA_HOST` in
+`lib/config.sh`), port 8123, as before, with nothing to configure.
 To change it, put `HA_HOST=<address>` (and `HA_PORT=<port>`) into `.telegram` and run the
 deploy; `HA_HOST=` (empty) switches the check off. With a fleet file the address comes
 from the `ha` node at the node's site instead, and no `ha` node means no check. `/status`
 shows two lines under Host, for example
-`home assistant 10.0.0.2 ping: 3/3 replies, avg 1 ms` and
-`home assistant 10.0.0.2:8123 HTTP 200 in 85 ms`. Lost pings, no answer or an HTTP 5xx
+`home assistant 192.168.1.20 ping: 3/3 replies, avg 1 ms` and
+`home assistant 192.168.1.20:8123 HTTP 200 in 85 ms`. Lost pings, no answer or an HTTP 5xx
 show up in the problem list on top (a 401/403 still counts as up). The ping is sent by
 the bot container itself; the deploy sets `net.ipv4.ping_group_range` for it so it
 needs no extra privileges. If the kernel refuses, the ping line says `n/a` and the
