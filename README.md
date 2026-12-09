@@ -114,7 +114,30 @@ of which you can do another way:
 | **Format an external drive** for recordings (ext4, **erases it**) and print its UUID for `EXTERNAL_DRIVE_UUID` | the drive is already formatted (the deploy lists the drives and mounts it by UUID), or you have no external drive |
 | Run a full `apt upgrade` and add `parted` and `wget` | you don't need them (the deploy needs neither) |
 
-On OpenMediaVault it does none of the network and drive work (OMV owns both). To use it:
+On OpenMediaVault it does none of the network and drive work (OMV owns both).
+
+**Formatting the extra drive with the deploy alone** (no `initial-setup.sh`, nobody at the keyboard):
+the deploy can partition and format an empty extra drive itself and mount it as the recordings
+folder. It never does so by default; it takes two settings, and the second must repeat the first:
+
+```bash
+sudo EXTERNAL_DRIVE_DEVICE=/dev/sdb FORMAT_EXTERNAL_DRIVE=yes-erase-/dev/sdb ./deploy-edge-server.sh
+```
+
+The deploy stops *before changing anything* if the device is not a whole disk (`/dev/sdX`,
+`/dev/vdX`, `/dev/nvmeXnY`), is mounted or in use (swap included), holds `/` (the system disk),
+already has a file system, RAID/LVM signature or partition table, or if `EXTERNAL_DRIVE_UUID`
+already names a drive that exists, or if `EDGE_STORAGE_DIR` (default `/mnt/storage`) already holds
+files on the system disk that the new mount would hide (set `EDGE_STORAGE_DIR` to another folder with
+`STORAGE_MIGRATE=true` to move them across). A drive with old data is erased only with
+`EXTERNAL_DRIVE_ERASE_EXISTING=true` as well. Then it creates a GPT table with one ext4 partition
+labelled `nvr-storage`, takes its UUID as `EXTERNAL_DRIVE_UUID` (saved in `deploy.env`) and mounts
+it by UUID through `/etc/fstab` with `nofail,noatime`. The device and the confirmation are **never
+saved**: on the next run the drive is recognised by its label and left alone, so repeating the same
+command line is safe, and `--auto` only mounts. Not available on OpenMediaVault (use its Storage page).
+Drives that are already formatted keep working as before with `EXTERNAL_DRIVE_UUID`.
+
+To use `initial-setup.sh`:
 
 ```bash
 ssh user@<laptop-ip>

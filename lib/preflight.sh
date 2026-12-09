@@ -59,10 +59,14 @@ preflight_checks() {
     # Laptop or server: decides the power settings and the power loss monitor (lib/host.sh)
     resolve_host_type
 
+    # An extra drive to format unattended (EXTERNAL_DRIVE_DEVICE): every refusal happens here,
+    # before anything on the machine is changed. Nothing without both settings.
+    external_drive_plan
+
     # Where the recordings go: a drive to mount, or on OpenMediaVault a folder on its file systems
     if platform_is_omv; then
         choose_omv_storage
-    elif [[ -z "$EXTERNAL_DRIVE_UUID" ]] && [[ "$BATCH_MODE" != "true" ]]; then
+    elif [[ -z "$EXTERNAL_DRIVE_UUID" && -z "$DRIVE_PLAN" ]] && [[ "$BATCH_MODE" != "true" ]]; then
         info "Available block devices:"
         lsblk -o NAME,UUID,SIZE,FSTYPE,MOUNTPOINT
         echo

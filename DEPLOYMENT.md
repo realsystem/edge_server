@@ -34,6 +34,7 @@ sudo -E ./deploy-edge-server.sh
 |----------|-------------|---------|
 | `TAILSCALE_AUTH_KEY` | Reusable auth key from Tailscale admin | (prompted) |
 | `EXTERNAL_DRIVE_UUID` | UUID of external storage drive | (prompted) |
+| `EXTERNAL_DRIVE_DEVICE`, `FORMAT_EXTERNAL_DRIVE` | Format an empty extra drive without prompts: `/dev/sdb` and `yes-erase-/dev/sdb` (both needed; refuses mounted, system, or non-empty disks; never saved). See the README, section 3 | off |
 | `LOCAL_SUBNET` | Allowed subnet for firewall | (detected from the ethernet interface) |
 | `TIMEZONE` | Server timezone | the zone the machine is already set to, else `UTC` |
 | `HA_HOST`, `HA_PORT` | Home Assistant the bot's `/status` pings (empty `HA_HOST` = off) | the address in `LEGACY_HA_HOST` (`lib/config.sh`), `8123` (classic mode; fleet mode: the `ha` node at the site) |

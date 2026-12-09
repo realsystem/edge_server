@@ -10,6 +10,16 @@ TAILSCALE_AUTH_KEY="${TAILSCALE_AUTH_KEY:-}"
 # Find with: lsblk -o NAME,UUID,SIZE,MOUNTPOINT
 # Leave empty to be prompted during installation
 EXTERNAL_DRIVE_UUID="${EXTERNAL_DRIVE_UUID:-}"
+# Format an empty extra drive for the recordings without anyone present (lib/storage.sh). Never
+# by default, and never saved in deploy.env: it takes BOTH of these, and the second one must
+# repeat the first, e.g. EXTERNAL_DRIVE_DEVICE=/dev/sdb FORMAT_EXTERNAL_DRIVE=yes-erase-/dev/sdb.
+# A device that is mounted, holds the system, or already has a file system or partition table is
+# refused unless EXTERNAL_DRIVE_ERASE_EXISTING=true says that data may go too. The new drive's
+# UUID becomes EXTERNAL_DRIVE_UUID (saved), so later runs only mount it.
+EXTERNAL_DRIVE_DEVICE="${EXTERNAL_DRIVE_DEVICE:-}"
+FORMAT_EXTERNAL_DRIVE="${FORMAT_EXTERNAL_DRIVE:-}"
+EXTERNAL_DRIVE_ERASE_EXISTING="${EXTERNAL_DRIVE_ERASE_EXISTING:-false}"
+DRIVE_PLAN=""  # what external_drive_plan decided: format, ready (already prepared) or empty
 
 # Files the deploy edits on the host (variables so tests can point them elsewhere)
 FSTAB_FILE="${FSTAB_FILE:-/etc/fstab}"
