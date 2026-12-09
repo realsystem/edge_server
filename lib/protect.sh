@@ -10,11 +10,16 @@
 #      (mdmonitor). Only where mdadm arrays exist and mdadm.conf has no MAILADDR/PROGRAM
 #      of its own; on OpenMediaVault it fixes a failing mdmonitor when e-mail is off.
 #
-# Both are saved in deploy.env, so --auto keeps them. Setting one back to empty/false on
+#  CPU_NO_TURBO=true                keep an Intel CPU out of turbo boost by writing 1 to
+#      intel_pstate/no_turbo at every boot (oneshot unit edge-cpu-no-turbo.service). Only where
+#      that file exists. Back to false removes the unit and turbo works again.
+#
+# All are saved in deploy.env, so --auto keeps them. Setting one back to empty/false on
 # the next deploy removes what it installed. Nothing here ever stops the rest of the deploy.
 
 MDSTAT_FILE="${MDSTAT_FILE:-/proc/mdstat}"        # overridable for tests
 MDADM_CONF="${MDADM_CONF:-/etc/mdadm/mdadm.conf}"
+NO_TURBO_FILE="${NO_TURBO_FILE:-/sys/devices/system/cpu/intel_pstate/no_turbo}"  # overridable for tests
 
 # What the backup timer and the monitor override carry, so we only ever remove our own.
 readonly PROTECT_MARK="# managed by deploy-edge-server.sh (host protection)"
@@ -178,5 +183,67 @@ UNIT
         success "RAID alert installed: events go to the system log (tag md-alert) and /var/log/md-alert.log"
     else
         warn "RAID alert installed, but mdmonitor did not start: see 'systemctl status mdmonitor'"
+    fi
+}
+
+# Cap the CPU at its base clock: no turbo boost. A oneshot unit writes 1 at every boot (the
+# value is not kept across reboots). Nothing here stops the rest of the deploy.
+install_cpu_no_turbo() {
+    local dir="$SYSTEMD_DIR" want="${CPU_NO_TURBO:-false}" file="$NO_TURBO_FILE"
+    local unit="$dir/edge-cpu-no-turbo.service"
+
+    case "$want" in
+        true | false | "") ;;
+        *)
+            warn "CPU_NO_TURBO must be true or false, not '$want': turbo setting left as it is"
+            return 0
+            ;;
+    esac
+    if [[ "$want" != "true" ]]; then
+        if [[ -f "$unit" ]] && grep -qF "$PROTECT_MARK" "$unit"; then
+            systemctl disable --now edge-cpu-no-turbo.service &> /dev/null || true
+            protect_remove_if_ours "$unit"
+            systemctl daemon-reload &> /dev/null || true
+            # the unit only wrote 1 at boot: let turbo work again right now, too
+            if [[ -w "$file" ]]; then
+                echo 0 > "$file" 2> /dev/null || warn "Could not write 0 to $file: turbo stays off until the next boot"
+            fi
+            info "CPU turbo cap switched off (CPU_NO_TURBO is not true)"
+        fi
+        return 0
+    fi
+
+    if [[ ! -e "$file" ]]; then
+        info "CPU_NO_TURBO skipped: $file does not exist (not an Intel CPU on the intel_pstate driver)"
+        return 0
+    fi
+    # the path ends up in a systemd unit: plain characters only
+    if [[ ! "$file" =~ ^/[A-Za-z0-9._/@+-]+$ || "$file" == *..* ]]; then
+        warn "NO_TURBO_FILE '$file' must be an absolute path of letters, digits and . _ / @ + - : no turbo cap"
+        return 0
+    fi
+
+    info "Installing the CPU turbo cap (no_turbo=1 at every boot)..."
+    mkdir -p "$dir"
+    cat > "$unit" << UNIT
+$PROTECT_MARK
+[Unit]
+Description=Keep the CPU out of turbo boost (intel_pstate no_turbo)
+
+[Service]
+Type=oneshot
+RemainAfterExit=yes
+ExecStart=/bin/sh -c 'echo 1 > $file'
+
+[Install]
+WantedBy=multi-user.target
+UNIT
+    systemctl daemon-reload
+    systemctl enable edge-cpu-no-turbo.service &> /dev/null || warn "Could not enable edge-cpu-no-turbo.service"
+    # restart, not start: runs the write again if something reset it since the last deploy
+    if systemctl restart edge-cpu-no-turbo.service &> /dev/null; then
+        success "CPU turbo cap installed: no_turbo=1 now and at every boot"
+    else
+        warn "CPU turbo cap installed, but the unit failed: see 'journalctl -u edge-cpu-no-turbo'"
     fi
 }

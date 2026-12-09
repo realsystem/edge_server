@@ -587,17 +587,19 @@ date and hour in the folder names are UTC. The code is `lib/recordings.sh` and
 
 ### Host protection (optional, off by default)
 
-Two things worth having on a NAS that holds the recordings. Neither is installed unless you ask,
-both are saved in `deploy.env` (so `--auto` keeps them), setting one back to empty/`false` removes
-what it installed, and neither can stop the rest of the deploy.
+Three things worth having on a machine that holds the recordings. None is installed unless you ask,
+all are saved in `deploy.env` (so `--auto` keeps them), setting one back to empty/`false` removes
+what it installed, and none can stop the rest of the deploy.
 
 | Setting | What it does |
 |---|---|
 | `CONFIG_BACKUP_DIR=/srv/.../backup` | A nightly (03:30) archive of this server's own configuration: the compose file, Frigate config, `.cam`, `.telegram`, `deploy.env`, the `edge-*` units, `fstab`, `exports`, `mdadm.conf`, the OpenMediaVault config, Tailscale state. No recordings. Newest `CONFIG_BACKUP_KEEP` (default 14) are kept; one is written at deploy time. |
 | `MD_ALERT=true` | Gives the software-RAID monitor (`mdmonitor`) a local alert program, so a failed disk or a degraded array lands in the system log (tag `md-alert`) and `/var/log/md-alert.log`. |
+| `CPU_NO_TURBO=true` | Keeps an Intel CPU out of turbo boost, which holds a small box (an M720q, say) at roughly 8-15 W instead of bursting higher. A oneshot unit, `edge-cpu-no-turbo.service`, writes `1` to `/sys/devices/system/cpu/intel_pstate/no_turbo` at every boot (and the deploy applies it right away). Only where that file exists; otherwise the deploy says so and does nothing. Back to `false` removes the unit and lets turbo work again at once. It costs peak CPU speed, so check the detector and camera load afterwards. |
 
 ```bash
 sudo CONFIG_BACKUP_DIR=/srv/dev-disk-by-label-main/config-backup MD_ALERT=true ./deploy-edge-server.sh
+sudo CPU_NO_TURBO=true ./deploy-edge-server.sh   # no turbo boost
 ```
 
 The backup archive holds the camera logins and the bot token, so the folder is created root-only

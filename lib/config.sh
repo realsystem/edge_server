@@ -155,6 +155,11 @@ RENOGY_ADDRESS="${RENOGY_ADDRESS:-}"
 CONFIG_BACKUP_DIR="${CONFIG_BACKUP_DIR:-}"
 CONFIG_BACKUP_KEEP="${CONFIG_BACKUP_KEEP:-14}"
 MD_ALERT="${MD_ALERT:-false}"
+# CPU_NO_TURBO=true keeps an Intel CPU out of turbo boost (about 8-15 W instead of bursts above
+# that) by writing 1 to intel_pstate/no_turbo at every boot (a oneshot unit). Only where that
+# file exists; elsewhere the deploy says so and does nothing. Back to false removes the unit
+# and lets turbo work again.
+CPU_NO_TURBO="${CPU_NO_TURBO:-false}"
 
 # Recordings folder (lib/recordings.sh). STORAGE_MIGRATE: when EDGE_STORAGE_DIR changes, move the
 # recordings already there to the new folder (true), leave them (false), or ask (empty; batch

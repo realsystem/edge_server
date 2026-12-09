@@ -133,6 +133,7 @@ run_deploy() {
     install_host_helpers
     install_config_backup
     install_md_alert
+    install_cpu_no_turbo
     share_recordings
     start_services
     install_victron
