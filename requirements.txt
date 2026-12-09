@@ -1,6 +1,6 @@
 # Core dependencies
 cryptography>=41.0.0
-autonomy-core @ https://github.com/realsystem/autonomy/archive/fde8f4749b7c3def408fc478cf25d3248d8f6db4.tar.gz#subdirectory=core/python
+autonomy-core @ https://github.com/realsystem/autonomy/archive/91151a8ea3355cb3d60db6d22ca1eee510d50674.tar.gz#subdirectory=core/python
 
 # Development dependencies
 pytest>=7.0.0

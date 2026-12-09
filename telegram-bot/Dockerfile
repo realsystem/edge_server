@@ -9,13 +9,14 @@ RUN apt-get update \
     && rm -rf /var/lib/apt/lists/*
 
 # Fleets only (deploy passes WITH_CRYPTO=true): the signing libraries for the control
-# plane - cryptography and autonomy-core (realsystem/autonomy, pinned to a commit; keep
-# in step with pyproject.toml). Without them everything else works and the bot says so
+# plane - cryptography and autonomy-core (realsystem/autonomy, pinned to a commit, here the
+# commit of the core-v0.7.0 tag; keep in step with pyproject.toml; the cedar extra is the policy
+# engine, without which a signed policy bundle fails closed). Without them everything else works and the bot says so
 # in its log.
 ARG WITH_CRYPTO=false
-ARG AUTONOMY_CORE_REF=fde8f4749b7c3def408fc478cf25d3248d8f6db4
+ARG AUTONOMY_CORE_REF=91151a8ea3355cb3d60db6d22ca1eee510d50674
 RUN if [ "$WITH_CRYPTO" = "true" ]; then pip install --no-cache-dir "cryptography>=41" \
-        "autonomy-core @ https://github.com/realsystem/autonomy/archive/${AUTONOMY_CORE_REF}.tar.gz#subdirectory=core/python"; \
+        "autonomy-core[cedar] @ https://github.com/realsystem/autonomy/archive/${AUTONOMY_CORE_REF}.tar.gz#subdirectory=core/python"; \
     fi
 
 WORKDIR /app

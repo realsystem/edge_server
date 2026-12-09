@@ -31,7 +31,7 @@ dependencies = [
     # Autonomy core library (envelopes, seen ids, counter, outbox) used by the fleet
     # control plane; pinned to a commit of realsystem/autonomy. Keep in step with
     # AUTONOMY_CORE_REF in telegram-bot/Dockerfile (tests/test_controlplane_envelope.py checks).
-    "autonomy-core @ https://github.com/realsystem/autonomy/archive/fde8f4749b7c3def408fc478cf25d3248d8f6db4.tar.gz#subdirectory=core/python",
+    "autonomy-core @ https://github.com/realsystem/autonomy/archive/91151a8ea3355cb3d60db6d22ca1eee510d50674.tar.gz#subdirectory=core/python",
 ]
 
 [project.optional-dependencies]

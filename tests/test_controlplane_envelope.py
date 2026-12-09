@@ -277,7 +277,8 @@ def test_types_round_trip():
 
 
 def test_library_pins_agree():
-    """pyproject.toml, requirements.txt and the bot image install the same autonomy-core."""
+    """pyproject.toml, requirements.txt and both images (bot, add-on) install the same autonomy-core,
+    and the images carry the cedar extra (a policy bundle fails closed without the engine)."""
     import re
 
     repo = Path(__file__).resolve().parent.parent
@@ -287,10 +288,12 @@ def test_library_pins_agree():
         )
         for name in ("pyproject.toml", "requirements.txt")
     }
-    docker = re.findall(
-        r"^ARG AUTONOMY_CORE_REF=([0-9a-f]{40})$",
-        (repo / "telegram-bot/Dockerfile").read_text(),
-        re.M,
-    )
+    docker: list[str] = []
+    for image in ("telegram-bot/Dockerfile", "ha-addon/Dockerfile"):
+        text = (repo / image).read_text()
+        found = re.findall(r"^ARG AUTONOMY_CORE_REF=([0-9a-f]{40})$", text, re.M)
+        assert len(found) == 1, image
+        assert '"autonomy-core[cedar] @ ' in text, image
+        docker += found
     refs = {ref for found in [*pins.values(), docker] for ref in found}
     assert len(refs) == 1 and all(pins.values()) and docker, (pins, docker)

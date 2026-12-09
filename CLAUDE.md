@@ -30,7 +30,7 @@ Deploy scripts and a Telegram bot for unattended Frigate NVR + Tailscale nodes (
 - Commits: a short subject with an area prefix (`ha_node:`, `feat:`, `docs:`, `Lab:`) and the PR number; PRs are squash-merged to `main` after all CI jobs pass.
 
 ## Gotchas
-- The `autonomy-core` commit is pinned in four places: `pyproject.toml`, `requirements.txt`, `telegram-bot/Dockerfile` (`AUTONOMY_CORE_REF`) and `ha-addon/Dockerfile`. A test checks only the first three. `lab/lab.sh` expects the `autonomy` repo next to this one (or use `--pinned`).
+- The `autonomy-core` commit is pinned in four places: `pyproject.toml`, `requirements.txt`, `telegram-bot/Dockerfile` (`AUTONOMY_CORE_REF`) and `ha-addon/Dockerfile`. A test (`test_library_pins_agree`) checks all four and that both images install the `[cedar]` extra. Pinned to the commit of the `core-v0.7.0` tag. `lab/lab.sh` expects the `autonomy` repo next to this one (or use `--pinned`).
 - Never commit `.telegram`, `.cam`, `.env`, `*.enc` or `deploy.env`. CI runs `autonomy secrets scan . --allowlist .secrets-allowlist` and gitleaks; test data that looks like a secret goes in `.secrets-allowlist`.
 - `/redeploy` installs only the newest release tag (`vX.Y`) that has green CI, so a merge to `main` reaches no running node until a tag is cut (newest on 23 Nov 2026: v1.2, from 2 Nov).
 - On OpenMediaVault the deploy leaves firewall, mounts, time zone and updates to OMV on purpose (`lib/platform.sh`).
