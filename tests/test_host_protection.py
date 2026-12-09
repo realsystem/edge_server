@@ -277,3 +277,106 @@ class TestMdAlertScript:
         text = out.read_text()
         assert "mdadm event Fail on /dev/md0 (/dev/sdb)" in text
         assert "mdadm event DegradedArray on /dev/md0" in text
+
+
+class TestCpuNoTurbo:
+    """CPU_NO_TURBO: a oneshot unit that writes 1 to intel_pstate/no_turbo at boot."""
+
+    @pytest.fixture
+    def sysfs(self, box):
+        path = box / "no_turbo"
+        path.write_text("0\n")
+        return path
+
+    def unit(self, box):
+        return box / "units" / "edge-cpu-no-turbo.service"
+
+    def test_off_by_default_installs_nothing(self, box, sysfs):
+        r = sh(box, "install_cpu_no_turbo", NO_TURBO_FILE=sysfs)
+        assert r.returncode == 0, r.stdout + r.stderr
+        assert list((box / "units").iterdir()) == [] and log(box) == ""
+        assert sysfs.read_text() == "0\n"
+
+    def test_installs_a_oneshot_unit_and_starts_it(self, box, sysfs):
+        r = sh(box, "install_cpu_no_turbo", CPU_NO_TURBO="true", NO_TURBO_FILE=sysfs)
+        assert r.returncode == 0, r.stdout + r.stderr
+        text = self.unit(box).read_text()
+        assert "Type=oneshot" in text and "RemainAfterExit=yes" in text
+        assert "WantedBy=multi-user.target" in text and "managed by deploy-edge-server.sh" in text
+        calls = log(box)
+        assert "enable edge-cpu-no-turbo.service" in calls
+        assert "restart edge-cpu-no-turbo.service" in calls
+        assert "CPU turbo cap installed" in r.stdout
+
+    def test_the_unit_command_really_writes_1(self, box, sysfs):
+        sh(box, "install_cpu_no_turbo", CPU_NO_TURBO="true", NO_TURBO_FILE=sysfs)
+        line = next(
+            ln for ln in self.unit(box).read_text().splitlines() if ln.startswith("ExecStart=")
+        )
+        subprocess.run([BASH, "-c", line[len("ExecStart=") :]], check=True)
+        assert sysfs.read_text().strip() == "1"
+
+    def test_running_twice_gives_the_same_unit(self, box, sysfs):
+        sh(box, "install_cpu_no_turbo", CPU_NO_TURBO="true", NO_TURBO_FILE=sysfs)
+        first = self.unit(box).read_text()
+        r = sh(box, "install_cpu_no_turbo", CPU_NO_TURBO="true", NO_TURBO_FILE=sysfs)
+        assert r.returncode == 0 and self.unit(box).read_text() == first
+        assert [p.name for p in (box / "units").iterdir()] == ["edge-cpu-no-turbo.service"]
+
+    def test_without_the_sysfs_file_it_says_so_and_does_nothing(self, box):
+        r = sh(box, "install_cpu_no_turbo", CPU_NO_TURBO="true", NO_TURBO_FILE=box / "missing")
+        assert r.returncode == 0
+        assert "CPU_NO_TURBO skipped" in r.stdout and "does not exist" in r.stdout
+        assert list((box / "units").iterdir()) == [] and log(box) == ""
+
+    def test_a_bad_value_changes_nothing(self, box, sysfs):
+        r = sh(box, "install_cpu_no_turbo", CPU_NO_TURBO="yes", NO_TURBO_FILE=sysfs)
+        assert r.returncode == 0 and "must be true or false" in r.stdout
+        assert list((box / "units").iterdir()) == []
+
+    def test_an_unsafe_path_is_refused(self, box):
+        bad = box / "a b"
+        bad.write_text("0\n")
+        r = sh(box, "install_cpu_no_turbo", CPU_NO_TURBO="true", NO_TURBO_FILE=bad)
+        assert r.returncode == 0 and "no turbo cap" in r.stdout
+        assert list((box / "units").iterdir()) == []
+
+    def test_setting_it_back_removes_the_unit_and_lets_turbo_work(self, box, sysfs):
+        sh(box, "install_cpu_no_turbo", CPU_NO_TURBO="true", NO_TURBO_FILE=sysfs)
+        sysfs.write_text("1\n")
+        r = sh(box, "install_cpu_no_turbo", CPU_NO_TURBO="false", NO_TURBO_FILE=sysfs)
+        assert r.returncode == 0 and "switched off" in r.stdout
+        assert list((box / "units").iterdir()) == []
+        assert sysfs.read_text().strip() == "0"
+        assert "disable --now edge-cpu-no-turbo.service" in log(box)
+        # nothing installed any more: a further run does nothing and is quiet
+        r = sh(box, "install_cpu_no_turbo", NO_TURBO_FILE=sysfs)
+        assert r.stdout == ""
+
+    def test_a_unit_the_user_wrote_is_left_alone(self, box, sysfs):
+        (box / "units" / "edge-cpu-no-turbo.service").write_text("[Service]\nExecStart=/bin/true\n")
+        sysfs.write_text("1\n")
+        sh(box, "install_cpu_no_turbo", CPU_NO_TURBO="false", NO_TURBO_FILE=sysfs)
+        assert self.unit(box).exists() and sysfs.read_text().strip() == "1"
+
+    def test_no_node_or_site_name_in_the_unit(self, box, sysfs):
+        sh(
+            box,
+            "install_cpu_no_turbo",
+            CPU_NO_TURBO="true",
+            NO_TURBO_FILE=sysfs,
+            EDGE_NODE="barn-nvr",
+            EDGE_SITE="north-field",
+        )
+        assert "barn" not in self.unit(box).read_text()
+        assert [p.name for p in (box / "units").iterdir()] == ["edge-cpu-no-turbo.service"]
+
+    def test_the_setting_is_saved_for_auto(self, box):
+        r = sh(box, "save_settings; cat $SETTINGS_FILE", CPU_NO_TURBO="true")
+        assert "CPU_NO_TURBO=true" in r.stdout
+
+    def test_deploy_runs_the_step_after_the_other_host_protection(self):
+        text = (REPO / "deploy-edge-server.sh").read_text()
+        body = text[text.index("run_deploy() {") : text.index("main() {")]
+        assert body.index("install_md_alert") < body.index("install_cpu_no_turbo")
+        assert body.index("install_cpu_no_turbo") < body.index("start_services")
