@@ -1,8 +1,8 @@
 # Edge System Design
 
-Status: draft · Last updated: 2026-11-03
+Status: draft · Last updated: 2026-12-08
 
-Implemented so far: the Phase 1 configuration layer (`fleet.yaml`, `--config`/`--node`/`--check`/`--write-config`/`--classic`/`--role`, roles mapped onto the existing install variables, the saved fleet file for `--auto`). Also in: per-node Ed25519 keys, signed node-to-node heartbeats with acknowledgements, replay protection, a persistent outbox and the `/fleet` view with the fleet-file hash and version check (`telegram-bot/controlplane.py`, on the `autonomy-core` library; nodes that both support it exchange Autonomy v0.1 envelopes, others the original messages; the fleet file may be an owner-signed Autonomy registry, verified by each node with a pinned root key and serial, which also lists components allowed to report to a node; the Telegram copy of machine messages and the 10-minute warnings are not built). Not yet: the bot split into modules, alerts and incidents, and the `archive`, `agent` and `ha-addon` parts.
+Implemented so far: an opt-in OpenVINO (Intel GPU) detector for Frigate (`FRIGATE_DETECTOR`, `options.detector`); the Phase 1 configuration layer (`fleet.yaml`, `--config`/`--node`/`--check`/`--write-config`/`--classic`/`--role`, roles mapped onto the existing install variables, the saved fleet file for `--auto`). Also in: per-node Ed25519 keys, signed node-to-node heartbeats with acknowledgements, replay protection, a persistent outbox and the `/fleet` view with the fleet-file hash and version check (`telegram-bot/controlplane.py`, on the `autonomy-core` library; nodes that both support it exchange Autonomy v0.1 envelopes, others the original messages; the fleet file may be an owner-signed Autonomy registry, verified by each node with a pinned root key and serial, which also lists components allowed to report to a node; the Telegram copy of machine messages and the 10-minute warnings are not built). Not yet: the bot split into modules, alerts and incidents, and the `archive`, `agent` and `ha-addon` parts.
 
 ## Goals and principles
 
@@ -96,7 +96,7 @@ nodes:
     site: site-a
     packaging: host
     roles: [nvr, power]          # base is always on
-    options: {mqtt: false, hwaccel: false}
+    options: {mqtt: false, hwaccel: false, detector: cpu}  # detector: cpu | openvino
     bot_id: 200000001
     tailscale: site-a-nvr
     lan: 192.168.1.10
@@ -394,7 +394,7 @@ The deploy script keeps working exactly as it does today and gains a fleet mode.
 | fleet.yaml | Today's setting |
 | --- | --- |
 | `nodes.<name>.roles` | `INSTALL_HOMEASSISTANT` (`ha`), `VICTRON_INSTALL` and `RENOGY_INSTALL` (`power`), Frigate and camera discovery (`nvr`) |
-| `nodes.<name>.options` | `INSTALL_MQTT`, `ENABLE_HWACCEL` |
+| `nodes.<name>.options` | `INSTALL_MQTT`, `ENABLE_HWACCEL`, `FRIGATE_DETECTOR` |
 | `nodes.<name>.nvr.storage` | `EXTERNAL_DRIVE_UUID`, `EDGE_STORAGE_DIR` |
 | `nodes.<name>.power.victron`, `.renogy` | `VICTRON_ADDRESS`, `RENOGY_ADDRESS` |
 | `sites.<site>.timezone` | `TIMEZONE` |

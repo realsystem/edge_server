@@ -59,6 +59,10 @@ PROCESSOR_WORKER_AUTH="${PROCESSOR_WORKER_AUTH:-signature}"
 # camera streams (e.g. H.264 profile 100) and software decoding always works.
 ENABLE_HWACCEL="${ENABLE_HWACCEL:-false}"
 DRI_DEVICE="${DRI_DEVICE:-/dev/dri/renderD128}"  # overridable for tests
+# Object detector: "cpu" (default, Frigate's CPU detector) or "openvino" (the Intel GPU, using
+# the SSDLite MobileNet v2 model that ships inside the pinned Frigate image). Needs the same
+# /dev/dri/renderD128; without it the deploy warns and uses cpu.
+FRIGATE_DETECTOR="${FRIGATE_DETECTOR:-cpu}"
 
 # Home Assistant that the bot's /status pings and probes. A fleet file takes it from the
 # ha node at this node's site. Without one (classic mode) the check keeps watching the

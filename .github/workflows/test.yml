@@ -271,6 +271,15 @@ jobs:
       - name: Validate deploy and discovery configs with Frigate
         run: ./tests/validate-frigate-configs.sh
 
+      # Also against the release the deploy pins (FRIGATE_IMAGE), which is what runs on the nodes
+      - name: Validate the same configs with the pinned Frigate image
+        run: |
+          pinned=$(sed -n 's/^FRIGATE_IMAGE="${FRIGATE_IMAGE:-\(.*\)}"$/\1/p' lib/config.sh)
+          echo "Pinned image: $pinned"
+          test -n "$pinned"
+          docker pull -q "$pinned"
+          ./tests/validate-frigate-configs.sh "$pinned"
+
   telegram-bot:
     name: Telegram bot container
     runs-on: ubuntu-latest

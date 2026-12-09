@@ -74,7 +74,8 @@ NODE_KEYS = {
     "archive",
     "ha",
 }
-OPTION_KEYS = {"mqtt", "hwaccel"}
+OPTION_KEYS = {"mqtt", "hwaccel", "detector"}
+DETECTORS = ("cpu", "openvino")
 NVR_KEYS = {"storage", "archive_target", "dump_time"}
 STORAGE_KEYS = {"uuid", "mount"}
 NODE_POWER_KEYS = {"victron", "renogy"}
@@ -433,7 +434,16 @@ class Validator:
             if options is not None:
                 options = self.mapping(path + ("options",), options, OPTION_KEYS, "options")
                 for key, value in (options or {}).items():
-                    self.need(path + ("options", key), value, bool, f"options.{key}")
+                    if key == "detector":
+                        if self.need(path + ("options", key), value, str, "options.detector"):
+                            if value not in DETECTORS:
+                                self.err(
+                                    path + ("options", key),
+                                    f"options.detector '{value}' must be one of: "
+                                    + ", ".join(DETECTORS),
+                                )
+                    else:
+                        self.need(path + ("options", key), value, bool, f"options.{key}")
             self.check_node_blocks(path, node, roles if isinstance(roles, list) else [])
         return nodes
 
@@ -732,6 +742,7 @@ def settings(fleet: dict, node: str, role_override: list[str] | None = None) -> 
     options = entry.get("options") or {}
     put("INSTALL_MQTT", bool(options.get("mqtt", False)))
     put("ENABLE_HWACCEL", bool(options.get("hwaccel", False)))
+    put("FRIGATE_DETECTOR", options.get("detector", "cpu"))
     nvr = entry.get("nvr") or {}
     storage = nvr.get("storage") or {}
     if storage.get("uuid"):
@@ -954,6 +965,8 @@ def write_one_node(
         for k, var in (("mqtt", "INSTALL_MQTT"), ("hwaccel", "ENABLE_HWACCEL"))
         if on(var)
     ]
+    if env.get("FRIGATE_DETECTOR") in DETECTORS and env["FRIGATE_DETECTOR"] != "cpu":
+        options.append(f"detector: {env['FRIGATE_DETECTOR']}")
     if options:
         out.append("    options: {" + ", ".join(options) + "}")
     if token_id.isdigit():

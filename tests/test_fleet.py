@@ -284,6 +284,34 @@ class TestSettings:
                 fleet.parse_roles(bad)
 
 
+class TestDetectorOption:
+    def with_options(self, options):
+        def change(d):
+            d["nodes"]["node-1"]["options"] = options
+
+        return mutated(MINIMAL, change)
+
+    def test_default_is_cpu(self):
+        data, _ = fleet.parse(MINIMAL)
+        assert fleet.settings(data, "node-1")["FRIGATE_DETECTOR"] == "cpu"
+
+    def test_openvino_maps_onto_the_setting(self):
+        data, _ = fleet.parse(self.with_options({"detector": "openvino", "hwaccel": True}))
+        s = fleet.settings(data, "node-1")
+        assert s["FRIGATE_DETECTOR"] == "openvino" and s["ENABLE_HWACCEL"] == "true"
+
+    @pytest.mark.parametrize("value", ["tpu", True, 3])
+    def test_other_values_are_rejected(self, value):
+        assert "options.detector" in messages(self.with_options({"detector": value}))
+
+    def test_write_round_trips_the_detector(self):
+        text = fleet.write_one_node("edge-1", {"FRIGATE_DETECTOR": "openvino"}, None)
+        data, _ = fleet.parse(text)
+        assert fleet.settings(data, "edge-1")["FRIGATE_DETECTOR"] == "openvino"
+        plain = fleet.write_one_node("edge-1", {"FRIGATE_DETECTOR": "cpu"}, None)
+        assert "detector" not in plain
+
+
 class TestWriteOneNode:
     ENV = {
         "INSTALL_HOMEASSISTANT": "false",

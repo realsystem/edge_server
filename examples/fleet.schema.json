@@ -234,6 +234,13 @@
               },
               "hwaccel": {
                 "type": "boolean"
+              },
+              "detector": {
+                "type": "string",
+                "enum": [
+                  "cpu",
+                  "openvino"
+                ]
               }
             }
           },

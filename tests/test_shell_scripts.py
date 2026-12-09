@@ -1035,6 +1035,118 @@ def test_hwaccel_enabled_only_on_request(stub_path, tmp_path, script, func, env)
 
 
 # --------------------------------------------------------------------------
+# OpenVINO detector (FRIGATE_DETECTOR) is opt-in
+# --------------------------------------------------------------------------
+
+
+class TestOpenvinoDetector:
+    def stack(self, stub_path, tmp_path, **env):
+        full_env = {
+            "EDGE_SERVER_DIR": str(tmp_path / "app"),
+            "EDGE_STORAGE_DIR": str(tmp_path / "storage"),
+            **env,
+        }
+        result = run_sourced("deploy-edge-server.sh", "create_app_stack", stub_path, full_env)
+        assert result.returncode == 0, result.stdout + result.stderr
+        cfg = yaml.safe_load((tmp_path / "app" / "frigate" / "config.yml").read_text())
+        compose = yaml.safe_load((tmp_path / "app" / "docker-compose.yml").read_text())
+        return cfg, compose, result
+
+    @pytest.fixture
+    def gpu(self, tmp_path):
+        device = tmp_path / "renderD128"
+        device.touch()
+        return str(device)
+
+    def test_default_is_the_cpu_detector(self, stub_path, tmp_path):
+        cfg, compose, _ = self.stack(stub_path, tmp_path)
+        assert cfg["detectors"] == {"cpu1": {"type": "cpu", "num_threads": 2}}
+        assert "model" not in cfg
+        assert "devices" not in compose["services"]["frigate"]
+
+    def test_openvino_writes_the_documented_blocks(self, stub_path, tmp_path, gpu):
+        cfg, compose, _ = self.stack(
+            stub_path, tmp_path, FRIGATE_DETECTOR="openvino", DRI_DEVICE=gpu
+        )
+        assert cfg["detectors"] == {
+            "ov": {
+                "type": "openvino",
+                "device": "GPU",
+                "model": {"path": "/openvino-model/ssdlite_mobilenet_v2.xml"},
+            }
+        }
+        assert cfg["model"] == {
+            "width": 300,
+            "height": 300,
+            "input_tensor": "nhwc",
+            "input_pixel_format": "bgr",
+            "labelmap_path": "/openvino-model/coco_91cl_bkgr.txt",
+        }
+        # the GPU reaches the container, but decoding stays in software unless asked for
+        assert compose["services"]["frigate"]["devices"]
+        assert "ffmpeg" not in cfg
+
+    def test_openvino_and_hwaccel_together(self, stub_path, tmp_path, gpu):
+        cfg, compose, _ = self.stack(
+            stub_path,
+            tmp_path,
+            FRIGATE_DETECTOR="openvino",
+            ENABLE_HWACCEL="true",
+            DRI_DEVICE=gpu,
+        )
+        assert cfg["detectors"]["ov"]["type"] == "openvino"
+        assert cfg["ffmpeg"]["hwaccel_args"] == "preset-vaapi"
+        assert len(compose["services"]["frigate"]["devices"]) == 1
+
+    def test_without_a_gpu_falls_back_to_cpu_with_a_warning(self, stub_path, tmp_path):
+        cfg, compose, result = self.stack(
+            stub_path,
+            tmp_path,
+            FRIGATE_DETECTOR="openvino",
+            DRI_DEVICE=str(tmp_path / "missing"),
+        )
+        assert list(cfg["detectors"]) == ["cpu1"] and "model" not in cfg
+        assert "devices" not in compose["services"]["frigate"]
+        assert "FRIGATE_DETECTOR=openvino but no /dev/dri/renderD128" in result.stdout
+
+    def test_unknown_value_uses_cpu_with_a_warning(self, stub_path, tmp_path, gpu):
+        cfg, _, result = self.stack(stub_path, tmp_path, FRIGATE_DETECTOR="tpu", DRI_DEVICE=gpu)
+        assert list(cfg["detectors"]) == ["cpu1"]
+        assert "FRIGATE_DETECTOR=tpu is not cpu or openvino" in result.stdout
+
+    def test_redeploy_keeps_the_edited_config_and_writes_new(self, stub_path, tmp_path, gpu):
+        frigate = tmp_path / "app" / "frigate"
+        frigate.mkdir(parents=True)
+        (frigate / "config.yml").write_text(CUSTOM_FRIGATE)
+        self.stack(stub_path, tmp_path, FRIGATE_DETECTOR="openvino", DRI_DEVICE=gpu)
+        assert (frigate / "config.yml").read_text() == CUSTOM_FRIGATE
+        new = yaml.safe_load((frigate / "config.yml.new").read_text())
+        assert new["detectors"]["ov"]["type"] == "openvino"
+
+    def test_overwrite_regenerates_with_openvino(self, stub_path, tmp_path, gpu):
+        frigate = tmp_path / "app" / "frigate"
+        frigate.mkdir(parents=True)
+        (frigate / "config.yml").write_text(CUSTOM_FRIGATE)
+        self.stack(
+            stub_path,
+            tmp_path,
+            FRIGATE_DETECTOR="openvino",
+            DRI_DEVICE=gpu,
+            FRIGATE_CONFIG_OVERWRITE="true",
+        )
+        cfg = yaml.safe_load((frigate / "config.yml").read_text())
+        assert cfg["detectors"]["ov"]["type"] == "openvino"
+        assert len(list(frigate.glob("config.yml.bak.*"))) == 1
+
+    def test_the_setting_is_saved_for_auto(self):
+        result = run_bash(
+            f"source {REPO}/lib/settings.sh; "
+            'printf "%s\\n" "${SAVED_SETTINGS[@]}" | grep -x FRIGATE_DETECTOR'
+        )
+        assert result.returncode == 0, result.stdout + result.stderr
+
+
+# --------------------------------------------------------------------------
 # Telegram bot
 # --------------------------------------------------------------------------
 
