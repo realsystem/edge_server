@@ -549,6 +549,18 @@ Hardware video decoding (Intel VA-API) is **off by default**, because it fails
 on some GPUs and camera streams. Frigate decodes in software, which always works.
 To try it, deploy with `ENABLE_HWACCEL=true` (needs `/dev/dri/renderD128`).
 
+Object detection runs on the CPU by default (two threads). On a machine with an Intel GPU you
+can move it there with `FRIGATE_DETECTOR=openvino` (fleet file: `options: {detector: openvino}`;
+saved in `deploy.env` like the other settings). The deploy writes Frigate's OpenVINO detector
+(`device: GPU`) with the SSDLite MobileNet v2 model that ships inside the pinned Frigate image
+(`/openvino-model/`), so nothing needs downloading, and maps `/dev/dri/renderD128` into the
+container. It is independent of `ENABLE_HWACCEL`, which only controls video decoding. Without
+`/dev/dri/renderD128` the deploy warns and keeps the CPU detector. As always, an edited
+`frigate/config.yml` is kept and the new template goes to `config.yml.new`; use
+`FRIGATE_CONFIG_OVERWRITE=true` to regenerate it. CI checks the generated OpenVINO config with
+Frigate's own validation (no GPU needed); that the detector actually runs on the GPU is only
+visible on a real machine (Frigate's System page shows the detector and its inference speed).
+
 Container logs are rotated (10 MB x 3 files per container); Docker keeps them
 forever otherwise. Containers started before this setting have unbounded logs:
 the next deploy recreates them (Frigate restarts once) and the old log goes with

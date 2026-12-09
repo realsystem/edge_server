@@ -55,6 +55,12 @@ configs+=("$(generate edge-default deploy-edge-server.sh create_app_stack)")
 configs+=("$(generate edge-mqtt deploy-edge-server.sh create_app_stack \
     INSTALL_MQTT=true INSTALL_HOMEASSISTANT=true MQTT_USER=mqtt MQTT_PASS='s3cret#1')")
 
+# The OpenVINO detector variant. Validation only parses the config: it needs no GPU, so this
+# runs on a CI machine without one (the device file below only has to exist for the deploy).
+touch "$WORK/renderD128"
+configs+=("$(generate edge-openvino deploy-edge-server.sh create_app_stack \
+    FRIGATE_DETECTOR=openvino ENABLE_HWACCEL=true DRI_DEVICE="$WORK/renderD128")")
+
 # Default config plus a camera the way discovery adds it
 mkdir -p "$WORK/discovered/frigate"
 cp "${configs[0]}" "$WORK/discovered/frigate/config.yml"
@@ -107,6 +113,21 @@ for cfg in "${configs[@]}"; do
         failed=$((failed + 1))
     fi
 done
+
+# The OpenVINO config points at a model that ships inside the image: check it is really there
+# (the config check above does not open model files).
+if out=$(docker run --rm --entrypoint ls "$IMAGE" \
+    /openvino-model/ssdlite_mobilenet_v2.xml /openvino-model/ssdlite_mobilenet_v2.bin \
+    /openvino-model/coco_91cl_bkgr.txt 2>&1); then
+    echo "  ok    OpenVINO model files in the image"
+else
+    echo "  FAIL  OpenVINO model files in the image"
+    echo "$out" | tail -n 10 | sed 's/^/        /'
+    if [[ -n "${GITHUB_ACTIONS:-}" ]]; then
+        echo "::error title=OpenVINO model missing from the Frigate image::$(echo "$out" | tail -n 3 | tr '\n' ' ')"
+    fi
+    failed=$((failed + 1))
+fi
 
 # The camera password must reach ffmpeg intact: Frigate URL-encodes it
 # itself, so it has to be written unencoded (a pre-encoded '#' -> '%23' ended

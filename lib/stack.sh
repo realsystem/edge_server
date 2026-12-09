@@ -126,6 +126,29 @@ processor_bot_key() {
     warn "Could not create an API key for the bot: /status will show the processor as refused"
 }
 
+# The `detectors:` and `model:` blocks for FRIGATE_DETECTOR=openvino. Keys and paths are those of
+# the pinned Frigate image (FRIGATE_IMAGE, 0.18.x): its Dockerfile ships Intel's SSDLite MobileNet
+# v2 as /openvino-model/ssdlite_mobilenet_v2.xml with the 91-class label map next to it, and the
+# model takes 300x300 BGR input as NHWC. Checked against that tag when the pin was set; check
+# again when FRIGATE_IMAGE changes. Running it needs /dev/dri/renderD128; validating does not.
+frigate_openvino_detector_block() {
+    cat << 'EOF'
+detectors:
+  ov:
+    type: openvino
+    device: GPU
+    model:
+      path: /openvino-model/ssdlite_mobilenet_v2.xml
+
+model:
+  width: 300
+  height: 300
+  input_tensor: nhwc
+  input_pixel_format: bgr
+  labelmap_path: /openvino-model/coco_91cl_bkgr.txt
+EOF
+}
+
 create_app_stack() {
     info "Creating application stack at $APP_DIR..."
 
@@ -364,15 +387,33 @@ EOF
     # Without an Intel GPU the device mapping makes `docker compose up` fail
     # outright, so drop it (and VA-API below) on machines that lack it.
     local ffmpeg_block=$'ffmpeg:\n  hwaccel_args: preset-vaapi'
-    if [[ "$ENABLE_HWACCEL" == "true" && -e "$DRI_DEVICE" ]]; then
+    local detector_block=$'detectors:\n  cpu1:\n    type: cpu\n    num_threads: 2'
+    local want_gpu_detector=false
+    case "$FRIGATE_DETECTOR" in
+        cpu) ;;
+        openvino) want_gpu_detector=true ;;
+        *) warn "FRIGATE_DETECTOR=${FRIGATE_DETECTOR} is not cpu or openvino - using cpu" ;;
+    esac
+    if [[ "$want_gpu_detector" == "true" ]]; then
+        if [[ -e "$DRI_DEVICE" ]]; then
+            detector_block=$(frigate_openvino_detector_block)
+        else
+            warn "FRIGATE_DETECTOR=openvino but no /dev/dri/renderD128 - using the cpu detector"
+            want_gpu_detector=false
+        fi
+    fi
+    # The GPU is mapped into the container for VA-API decoding and for the OpenVINO detector
+    if [[ "$want_gpu_detector" == "true" || ( "$ENABLE_HWACCEL" == "true" && -e "$DRI_DEVICE" ) ]]; then
         sed -i "s| (__HWACCEL__)||" "$APP_DIR/docker-compose.yml"
     else
+        sed -i '/__HWACCEL__/d; /^    devices:$/d' "$APP_DIR/docker-compose.yml"
+    fi
+    if [[ "$ENABLE_HWACCEL" != "true" || ! -e "$DRI_DEVICE" ]]; then
         if [[ "$ENABLE_HWACCEL" == "true" ]]; then
             warn "ENABLE_HWACCEL=true but no /dev/dri/renderD128 - using software decoding"
         else
             info "Hardware acceleration off (software decoding); set ENABLE_HWACCEL=true to enable"
         fi
-        sed -i '/__HWACCEL__/d; /^    devices:$/d' "$APP_DIR/docker-compose.yml"
         # No `ffmpeg:` key at all: a key with only a comment under it is null,
         # which Frigate's config loader crashes on.
         ffmpeg_block="# hardware acceleration (preset-vaapi) off: set ENABLE_HWACCEL=true to enable"
@@ -453,10 +494,7 @@ EOF
 
 ${mqtt_block}
 
-detectors:
-  cpu1:
-    type: cpu
-    num_threads: 2
+${detector_block}
 
 ${ffmpeg_block}
 
