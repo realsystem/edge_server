@@ -86,7 +86,7 @@ Fresh Ubuntu Server → initial-setup.sh → reboot → deploy-edge-server.sh
 
 ## 1. Install Ubuntu Server
 
-- Download [Ubuntu Server 24.04](https://ubuntu.com/download/server)
+- Download [Ubuntu Server](https://ubuntu.com/download/server) 26.04 LTS (24.04 LTS also works)
 - Flash to USB with [balenaEtcher](https://etcher.balena.io/)
 - Install with:
   - **OpenSSH server enabled**
@@ -152,8 +152,9 @@ switched back on later.
 
 ### Ubuntu or Debian, laptop or server
 
-The deploy script runs on **Ubuntu Server 22.04+** and **Debian 12+** (OpenMediaVault
-is Debian underneath). It stops on anything else before changing the machine. What
+The deploy script runs on **Ubuntu Server 22.04, 24.04 and 26.04 LTS** (there is no version check, so newer
+releases are not blocked; Docker's apt repository is chosen by release codename)
+and **Debian 12+** (OpenMediaVault is Debian underneath). It stops on anything else before changing the machine. What
 differs between the two (Docker's apt repository, the unattended-upgrades origins, a
 package or two) lives in `lib/os/ubuntu.sh` and `lib/os/debian.sh`.
 
