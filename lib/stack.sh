@@ -128,6 +128,7 @@ processor_bot_key() {
 
 create_app_stack() {
     info "Creating application stack at $APP_DIR..."
+    resolve_glances
 
     mkdir -p "$APP_DIR/frigate"
     [[ "$INSTALL_MQTT" == "true" ]] && mkdir -p "$APP_DIR"/mosquitto/{config,data,log}
@@ -345,6 +346,10 @@ EOF
                 printf '      - "%s:%s:8080"\n' "$_addr" "$PROCESSOR_PORT"
             done
         fi
+        if [[ "$GLANCES_ACTIVE" == "true" ]]; then
+            echo
+            glances_compose_block
+        fi
         cat << 'EOF'
 
 networks:
@@ -357,6 +362,12 @@ EOF
     # Substitute storage mount path
     sed -i "s|__STORAGE_MOUNT__|${STORAGE_MOUNT}|g" "$APP_DIR/docker-compose.yml"
     sed -i "s|__FRIGATE_IMAGE__|${FRIGATE_IMAGE}|g" "$APP_DIR/docker-compose.yml"
+    if [[ "$GLANCES_ACTIVE" == "true" ]]; then
+        sed -i -e "s|__GLANCES_IMAGE__|${GLANCES_IMAGE}|g" -e "s|__GLANCES_HOSTNAME__|${GLANCES_HOSTNAME}|g" \
+            -e "s|__GLANCES_TIMEZONE__|${GLANCES_TIMEZONE}|g" -e "s|__GLANCES_PORT__|${GLANCES_PORT}|g" \
+            "$APP_DIR/docker-compose.yml"
+    fi
+    write_glances_config
     sed -i -e "s|__PROCESSOR_IMAGE__|${PROCESSOR_IMAGE}|g" \
         -e "s|__PROCESSOR_ADMIN_EMAIL__|${PROCESSOR_ADMIN_EMAIL}|g" \
         -e "s|__PROCESSOR_WORKER_AUTH__|${PROCESSOR_WORKER_AUTH}|g" "$APP_DIR/docker-compose.yml"

@@ -65,6 +65,18 @@ PROCESSOR_PORT="${PROCESSOR_PORT:-8090}"
 PROCESSOR_BIND="${PROCESSOR_BIND:-}"
 PROCESSOR_ADMIN_EMAIL="${PROCESSOR_ADMIN_EMAIL:-owner@edge.local}"
 PROCESSOR_WORKER_AUTH="${PROCESSOR_WORKER_AUTH:-signature}"
+# Glances (lib/glances.sh): system readings that Home Assistant's built-in Glances integration
+# pulls from this machine. auto: on when a Home Assistant address was configured for this node
+# (a fleet file, HA_HOST in the environment); classic installs without one are unchanged.
+# The image is pinned to Glances 4.x on purpose: HA's integration was checked against REST API v4
+# and "latest" is 5.x. It is the one place to change the version, and is not saved in
+# deploy.env, so a new pin reaches nodes on their next deploy.
+INSTALL_GLANCES="${INSTALL_GLANCES:-auto}"
+GLANCES_DEFAULT_IMAGE="nicolargo/glances:4.5.10-full"
+GLANCES_IMAGE="${GLANCES_IMAGE:-$GLANCES_DEFAULT_IMAGE}"
+GLANCES_PORT="${GLANCES_PORT:-61208}"
+GLANCES_HOSTNAME="${GLANCES_HOSTNAME:-}"
+GLANCES_ACTIVE=false
 # What Frigate does (lib/frigate.sh). Empty means "not chosen": a manual run asks, a batch run
 # takes the default shown. Every one is saved in deploy.env, so --auto repeats the answer.
 #   ENABLE_HWACCEL        auto: Intel VA-API decoding when the GPU supports it | true | false

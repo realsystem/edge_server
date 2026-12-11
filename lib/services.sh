@@ -208,6 +208,7 @@ stack_containers() {
     [[ "$INSTALL_HOMEASSISTANT" == "true" ]] && containers="$containers homeassistant"
     [[ "$INSTALL_TELEGRAM_BOT" == "true" ]] && containers="$containers telegram-bot"
     [[ "${PROCESSOR_ACTIVE:-false}" == "true" ]] && containers="$containers processor"
+    [[ "${GLANCES_ACTIVE:-false}" == "true" ]] && containers="$containers glances"
     echo "$containers"
 }
 
@@ -332,7 +333,9 @@ start_services() {
 
     # Start stack. --remove-orphans stops and removes services that were
     # turned off (e.g. Home Assistant/Mosquitto); their data stays on disk.
+    migrate_handmade_glances
     docker compose up -d --remove-orphans
+    glances_wait_healthy
 
     # Frigate only reads its config at start-up
     if [[ -n "${FRIGATE_CONFIG_HASH_BEFORE:-}" ]] && [[ -f "$APP_DIR/frigate/config.yml" ]]; then
@@ -382,6 +385,11 @@ show_summary() {
     echo "  - Frigate NVR:    http://${ip_addr}:5000"
     [[ "$INSTALL_HOMEASSISTANT" == "true" ]] && echo "  - Home Assistant: http://${ip_addr}:8123"
     [[ "$INSTALL_TELEGRAM_BOT" == "true" ]] && echo "  - Telegram bot:   send /status or /diag to your bot"
+    if [[ "${GLANCES_ACTIVE:-false}" == "true" ]]; then
+        echo "  - Glances API:    http://${ip_addr}:${GLANCES_PORT} (readings for Home Assistant; no login, local network and Tailscale only)"
+        echo "    HA: Settings > Devices & services > Add > Glances, host ${ip_addr}, port ${GLANCES_PORT}, no SSL"
+        platform_is_omv && echo "    (OpenMediaVault: the deploy adds no firewall rule; restrict port ${GLANCES_PORT} in OMV if needed)"
+    fi
     if [[ "$CONTROL_ACTIVE" == "true" ]]; then
         echo
         echo "Fleet: this node (${FLEET_NODE}) signs its messages with a key made on this machine."

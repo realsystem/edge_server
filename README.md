@@ -681,6 +681,40 @@ its own (otherwise it says so and leaves RAID alerting alone). It does not send 
 The scripts are `host/config-backup.sh` and `host/md-alert.sh`; the install logic is
 `lib/protect.sh`.
 
+### Glances for Home Assistant (optional, `INSTALL_GLANCES`)
+
+[Glances](https://nicolargo.github.io/glances/) is a small system monitor. Home Assistant's built-in
+**Glances** integration reads CPU, memory, disk, temperature and GPU figures from its REST API, so the
+NVR needs no Home Assistant account or token. The deploy runs it as one more compose service named `glances`.
+
+```bash
+sudo INSTALL_GLANCES=true ./deploy-edge-server.sh   # or auto / false
+```
+
+| Setting | Meaning |
+|---|---|
+| `INSTALL_GLANCES` | `auto` (default): on when a Home Assistant address was configured (`HA_HOST` set to something other than the classic default). `true` / `false` force it. Saved in `deploy.env`. A classic-mode box whose Home Assistant sits at the old default address therefore needs `INSTALL_GLANCES=true` once |
+| `GLANCES_PORT` | Published port, default `61208` |
+| `GLANCES_HOSTNAME` | Host name Glances reports (this changes the entity names in Home Assistant), default this machine's short name |
+| `GLANCES_IMAGE` | Must be a Glances 4.x tag; the default is pinned in `lib/config.sh` (`GLANCES_DEFAULT_IMAGE`). Not saved, so a newer pin in the repo reaches the node on the next deploy. Do not use `latest`: Glances 5 serves API v5, which the integration does not read |
+
+What it is and what it exposes:
+
+- The image is `nicolargo/glances:4.x-full`, REST API only (`-w --disable-webui`), no web page. The host's `/` is mounted **read-only** at `/rootfs`.
+  The container has no Docker socket, no host PID namespace, no privileges, `cap_drop: [ALL]`, a read-only root file system, a 256 MB memory limit and a health check on `/api/4/status`.
+  It publishes the port (it does not use host networking), so the Docker firewall rule applies: only the local subnet and Tailscale can reach it.
+  The deploy does not add a rule for it. On OpenMediaVault there is no such rule, so close the port in OMV's firewall if the network is not trusted.
+- **The API has no login.** Anyone who can reach the port can read the host's load, disks, sensors and process names. Keep it on the LAN and Tailscale.
+- The config is `/opt/edge-server/glances/glances.conf` (root-owned, mode 644, mounted read-only). It hides the per-container file mounts, loop devices and `lo`. A file you edited is kept on redeploys; the new template is written next to it as `glances.conf.new`.
+- Per-container figures would need the Docker socket, which is deliberately not given. Use Frigate's own stats for those.
+- If a container named `glances` made by hand exists, the deploy removes it and logs that, then starts the compose-managed one on the same port. Nothing is stored in it.
+- `INSTALL_GLANCES=false` removes the service on the next deploy (the config file stays).
+
+Home Assistant: **Settings > Devices & services > Add > Glances**, host = the NVR's address (for example `203.0.113.20`), port `61208`, no SSL.
+The deploy summary prints this line with your address.
+
+Things to know: the first CPU reading after a start is `0.0 %`, so do not treat a 0 as a failure. The GPU figure jumps around; do not alert on it.
+
 ### Job processor (optional, `INSTALL_PROCESSOR=true`)
 
 This node can host the control plane of [processor](https://github.com/realsystem/processor), a durable job queue. Workers on other machines poll it over Tailscale, for example a GPU machine at home that runs Ollama. Nothing is opened to the internet, and the GPU machine accepts no incoming connections.

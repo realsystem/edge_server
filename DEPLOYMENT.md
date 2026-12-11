@@ -36,6 +36,7 @@ sudo -E ./deploy-edge-server.sh
 | `EXTERNAL_DRIVE_UUID` | UUID of external storage drive | (prompted) |
 | `HEARTBEAT`, `HEARTBEAT_URL_FILE`, `HEARTBEAT_NAME`, `HEARTBEAT_URL_KEY` | Install the outside-monitor heartbeat sender: `true`, a root-owned mode-600 file holding the push URL, a message label, and the `KEY=` to use when the file has several lines. The URL is never printed, passed on a command line or saved | off |
 | `EXTERNAL_DRIVE_DEVICE`, `FORMAT_EXTERNAL_DRIVE` | Format an empty extra drive without prompts: `/dev/sdb` and `yes-erase-/dev/sdb` (both needed; refuses mounted, system, or non-empty disks; never saved). See the README, section 3 | off |
+| `INSTALL_GLANCES`, `GLANCES_PORT`, `GLANCES_HOSTNAME`, `GLANCES_IMAGE` | Run Glances for Home Assistant's Glances integration: `auto` (when a Home Assistant address is set), `true` or `false`; port; the host name it reports; a pinned Glances 4.x image. REST API only, no login, reachable from the LAN and Tailscale only. See the README | `auto`, `61208`, short host name, pinned 4.x |
 | `LOCAL_SUBNET` | Allowed subnet for firewall | (detected from the ethernet interface) |
 | `TIMEZONE` | Server timezone | the zone the machine is already set to, else `UTC` |
 | `ENABLE_HWACCEL` | VA-API video decoding: `auto`, `true`, `false` | `auto` (on when the Intel GPU supports it) |
