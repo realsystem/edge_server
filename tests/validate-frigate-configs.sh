@@ -143,6 +143,31 @@ else
     failed=$((failed + 1))
 fi
 
+# The compose file with Glances: let Docker Compose itself read the generated service (no daemon
+# needed), then check what was asked of the container survived the round trip.
+generate edge-glances deploy-edge-server.sh create_app_stack INSTALL_GLANCES=true > /dev/null
+if out=$(docker compose -f "$WORK/edge-glances/docker-compose.yml" config --format json 2>&1) \
+    && echo "$out" | python3 -c '
+import json, sys
+
+svc = json.load(sys.stdin)["services"]["glances"]
+assert svc["image"].startswith("nicolargo/glances:4."), svc["image"]
+assert svc["cap_drop"] == ["ALL"] and svc["read_only"] is True, svc
+assert "network_mode" not in svc and "privileged" not in svc and "pid" not in svc, svc
+assert not any("docker.sock" in str(v) for v in svc["volumes"]), svc["volumes"]
+assert [p["published"] for p in svc["ports"]] == ["61208"], svc["ports"]
+assert "/api/4/status" in svc["healthcheck"]["test"][1], svc["healthcheck"]
+' 2>&1; then
+    echo "  ok    docker compose accepts the Glances service"
+else
+    echo "  FAIL  docker compose accepts the Glances service"
+    echo "$out" | tail -n 15 | sed 's/^/        /'
+    if [[ -n "${GITHUB_ACTIONS:-}" ]]; then
+        echo "::error title=Compose rejected the Glances service::$(echo "$out" | tail -n 3 | tr '\n' ' ')"
+    fi
+    failed=$((failed + 1))
+fi
+
 # The objects the presets track must exist in the label maps of both models (Frigate refuses to
 # start on an unknown label), and "everything" must come out as real labels only.
 cat > "$WORK/check_labels.py" << 'PY'

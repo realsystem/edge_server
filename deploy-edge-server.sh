@@ -56,7 +56,7 @@ source "$EDGE_LIB_DIR/config.sh"
 # STEPS (functions only: loading them changes nothing)
 #-------------------------------------------------------------------------------
 for _lib in common os platform host preflight packages network storage \
-    control-plane telegram frigate stack services protect heartbeat recordings plugins redeploy; do
+    control-plane telegram frigate stack glances services protect heartbeat recordings plugins redeploy; do
     # shellcheck source=/dev/null
     source "$EDGE_LIB_DIR/$_lib.sh"
 done
