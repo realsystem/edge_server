@@ -374,6 +374,10 @@ show_summary() {
     echo "Edge Server Deployment Complete"
     echo "=============================================================================="
     echo
+    if [[ -n "${DISCOVERY_WARNING:-}" ]]; then
+        echo "WARNING: ${DISCOVERY_WARNING}"
+        echo
+    fi
     echo "Access URLs (replace with Tailscale IP for remote access):"
     echo "  - Frigate NVR:    http://${ip_addr}:5000"
     [[ "$INSTALL_HOMEASSISTANT" == "true" ]] && echo "  - Home Assistant: http://${ip_addr}:8123"

@@ -5,7 +5,7 @@
 install_packages() {
     local -a packages=(
         ca-certificates curl gnupg lsb-release jq net-tools git smartmontools
-        htop iotop ncdu vim tmux
+        htop iotop ncdu vim tmux python3 python3-yaml
     )
     local -a extra
     os_require

@@ -73,6 +73,9 @@ preflight_checks() {
         read -rp "Enter UUID for external storage drive (or press Enter to skip): " EXTERNAL_DRIVE_UUID
     fi
 
+    # What Frigate detects and keeps (lib/frigate.sh): asked on a manual run, set by environment variables otherwise
+    resolve_frigate_choices
+
     # Prompt for MQTT password if not set
     if [[ "$INSTALL_MQTT" == "true" ]] && [[ -z "$MQTT_PASS" ]]; then
         if [[ "$BATCH_MODE" == "true" ]]; then

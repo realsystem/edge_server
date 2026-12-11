@@ -291,9 +291,19 @@ class TestDetectorOption:
 
         return mutated(MINIMAL, change)
 
-    def test_default_is_cpu(self):
+    def test_not_in_the_file_leaves_the_choice_to_the_deploy(self):
         data, _ = fleet.parse(MINIMAL)
-        assert fleet.settings(data, "node-1")["FRIGATE_DETECTOR"] == "cpu"
+        s = fleet.settings(data, "node-1")
+        assert "FRIGATE_DETECTOR" not in s and "ENABLE_HWACCEL" not in s
+
+    @pytest.mark.parametrize("value", ["auto", "cpu", "openvino-gpu", "openvino-cpu"])
+    def test_the_detector_choices(self, value):
+        data, _ = fleet.parse(self.with_options({"detector": value}))
+        assert fleet.settings(data, "node-1")["FRIGATE_DETECTOR"] == value
+
+    def test_hwaccel_false_is_an_explicit_choice(self):
+        data, _ = fleet.parse(self.with_options({"hwaccel": False}))
+        assert fleet.settings(data, "node-1")["ENABLE_HWACCEL"] == "false"
 
     def test_openvino_maps_onto_the_setting(self):
         data, _ = fleet.parse(self.with_options({"detector": "openvino", "hwaccel": True}))
@@ -308,8 +318,14 @@ class TestDetectorOption:
         text = fleet.write_one_node("edge-1", {"FRIGATE_DETECTOR": "openvino"}, None)
         data, _ = fleet.parse(text)
         assert fleet.settings(data, "edge-1")["FRIGATE_DETECTOR"] == "openvino"
-        plain = fleet.write_one_node("edge-1", {"FRIGATE_DETECTOR": "cpu"}, None)
-        assert "detector" not in plain
+        auto = fleet.write_one_node("edge-1", {"FRIGATE_DETECTOR": "auto"}, None)
+        assert "detector" not in auto
+        cpu = fleet.write_one_node("edge-1", {"FRIGATE_DETECTOR": "cpu"}, None)
+        assert fleet.settings(fleet.parse(cpu)[0], "edge-1")["FRIGATE_DETECTOR"] == "cpu"
+
+    def test_write_round_trips_hwaccel_off(self):
+        text = fleet.write_one_node("edge-1", {"ENABLE_HWACCEL": "false"}, None)
+        assert fleet.settings(fleet.parse(text)[0], "edge-1")["ENABLE_HWACCEL"] == "false"
 
 
 class TestWriteOneNode:

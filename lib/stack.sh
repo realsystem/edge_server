@@ -16,7 +16,7 @@ disable_frigate_mqtt() {
         END { print (s == "" ? "absent" : s) }' "$cfg")
     case "$state" in
         enabled)
-            cp -p "$cfg" "${cfg}.bak.$(date +%Y%m%d%H%M%S)"
+            frigate_backup_once "$cfg"
             awk '{
                 if (prev == "mqtt:" && /^  enabled:[[:space:]]*true([[:space:]]|$)/)
                     print "  enabled: false  # no MQTT broker installed (INSTALL_MQTT=false)"
@@ -41,7 +41,7 @@ disable_frigate_mqtt() {
 repair_frigate_config() {
     local cfg="$1"
     if grep -qx '      mask: \[\]' "$cfg"; then
-        cp -p "$cfg" "${cfg}.bak.$(date +%Y%m%d%H%M%S)"
+        frigate_backup_once "$cfg"
         sed -i '/^    motion:$/{N;/\n      mask: \[\]$/d}' "$cfg"
         warn "Removed empty 'motion: mask: []' entries Frigate no longer accepts (backup saved)"
     fi
@@ -124,29 +124,6 @@ processor_bot_key() {
         sleep 2
     done
     warn "Could not create an API key for the bot: /status will show the processor as refused"
-}
-
-# The `detectors:` and `model:` blocks for FRIGATE_DETECTOR=openvino. Keys and paths are those of
-# the pinned Frigate image (FRIGATE_IMAGE, 0.18.x): its Dockerfile ships Intel's SSDLite MobileNet
-# v2 as /openvino-model/ssdlite_mobilenet_v2.xml with the 91-class label map next to it, and the
-# model takes 300x300 BGR input as NHWC. Checked against that tag when the pin was set; check
-# again when FRIGATE_IMAGE changes. Running it needs /dev/dri/renderD128; validating does not.
-frigate_openvino_detector_block() {
-    cat << 'EOF'
-detectors:
-  ov:
-    type: openvino
-    device: GPU
-    model:
-      path: /openvino-model/ssdlite_mobilenet_v2.xml
-
-model:
-  width: 300
-  height: 300
-  input_tensor: nhwc
-  input_pixel_format: bgr
-  labelmap_path: /openvino-model/coco_91cl_bkgr.txt
-EOF
 }
 
 create_app_stack() {
@@ -384,39 +361,14 @@ EOF
         -e "s|__PROCESSOR_ADMIN_EMAIL__|${PROCESSOR_ADMIN_EMAIL}|g" \
         -e "s|__PROCESSOR_WORKER_AUTH__|${PROCESSOR_WORKER_AUTH}|g" "$APP_DIR/docker-compose.yml"
 
-    # Without an Intel GPU the device mapping makes `docker compose up` fail
-    # outright, so drop it (and VA-API below) on machines that lack it.
-    local ffmpeg_block=$'ffmpeg:\n  hwaccel_args: preset-vaapi'
-    local detector_block=$'detectors:\n  cpu1:\n    type: cpu\n    num_threads: 2'
-    local want_gpu_detector=false
-    case "$FRIGATE_DETECTOR" in
-        cpu) ;;
-        openvino) want_gpu_detector=true ;;
-        *) warn "FRIGATE_DETECTOR=${FRIGATE_DETECTOR} is not cpu or openvino - using cpu" ;;
-    esac
-    if [[ "$want_gpu_detector" == "true" ]]; then
-        if [[ -e "$DRI_DEVICE" ]]; then
-            detector_block=$(frigate_openvino_detector_block)
-        else
-            warn "FRIGATE_DETECTOR=openvino but no /dev/dri/renderD128 - using the cpu detector"
-            want_gpu_detector=false
-        fi
-    fi
-    # The GPU is mapped into the container for VA-API decoding and for the OpenVINO detector
-    if [[ "$want_gpu_detector" == "true" || ( "$ENABLE_HWACCEL" == "true" && -e "$DRI_DEVICE" ) ]]; then
+    # What Frigate will do (asked in preflight on a manual run; defaults otherwise), and with
+    # it whether the GPU is mapped into the container. Without a GPU the device mapping makes
+    # `docker compose up` fail outright, so it is dropped on machines that lack one.
+    [[ -n "${HWACCEL_ACTIVE:-}" && -n "${DETECTOR_ACTIVE:-}" ]] || frigate_effective
+    if [[ "$DETECTOR_ACTIVE" == "openvino-gpu" || "$HWACCEL_ACTIVE" == "true" ]]; then
         sed -i "s| (__HWACCEL__)||" "$APP_DIR/docker-compose.yml"
     else
         sed -i '/__HWACCEL__/d; /^    devices:$/d' "$APP_DIR/docker-compose.yml"
-    fi
-    if [[ "$ENABLE_HWACCEL" != "true" || ! -e "$DRI_DEVICE" ]]; then
-        if [[ "$ENABLE_HWACCEL" == "true" ]]; then
-            warn "ENABLE_HWACCEL=true but no /dev/dri/renderD128 - using software decoding"
-        else
-            info "Hardware acceleration off (software decoding); set ENABLE_HWACCEL=true to enable"
-        fi
-        # No `ffmpeg:` key at all: a key with only a comment under it is null,
-        # which Frigate's config loader crashes on.
-        ffmpeg_block="# hardware acceleration (preset-vaapi) off: set ENABLE_HWACCEL=true to enable"
     fi
 
     #---------------------------------------------------------------------------
@@ -467,7 +419,7 @@ EOF
     fi
     if [[ -f "$frigate_cfg" ]]; then
         if [[ "$FRIGATE_CONFIG_OVERWRITE" == "true" ]]; then
-            cp -p "$frigate_cfg" "${frigate_cfg}.bak.$(date +%Y%m%d%H%M%S)"
+            frigate_backup_once "$frigate_cfg"
             warn "Regenerating Frigate config (previous one backed up)"
         else
             frigate_out="${frigate_cfg}.new"
@@ -494,12 +446,8 @@ EOF
 
 ${mqtt_block}
 
-${detector_block}
-
-${ffmpeg_block}
-
-record:
-  enabled: true
+# The detector, hardware decoding, detection, tracked objects and recording retention are set
+# by deploy-edge-server.sh (tools/frigate_config.py) on every deploy; see FRIGATE_* in the README.
 
 snapshots:
   enabled: true
@@ -548,6 +496,9 @@ cameras:
   #       - cow
 EOF
 
+    # The detector, decoding, detection, objects and retention go into the new file the same
+    # way they go into a kept one below
+    frigate_apply_settings "$frigate_out" "$frigate_out" || true
     chmod 600 "$frigate_out"  # contains credentials
     if [[ "$frigate_out" != "$frigate_cfg" ]]; then
         chmod 600 "$frigate_cfg"
@@ -557,6 +508,8 @@ EOF
             disable_frigate_mqtt "$frigate_cfg"
         fi
         repair_frigate_config "$frigate_cfg"
+        # Settings asked for now reach the file that holds the cameras, which is not replaced
+        merge_frigate_settings "$frigate_cfg"
     else
         info "Created Frigate config: $frigate_cfg"
     fi
@@ -633,8 +586,89 @@ discover_cameras() {
     fi
 
     info "Discovering cameras on the network..."
-    if ! python3 "$script_dir/tools/camera_discovery.py" \
-        --credentials "$APP_DIR/.cam" --config "$APP_DIR/frigate/config.yml" --apply; then
-        warn "Camera discovery failed - add cameras to $APP_DIR/frigate/config.yml by hand"
+    local out rc=0
+    # Multicast alone finds nothing on many networks, so every camera with its own line in .cam is
+    # also asked directly. The output goes to the deploy log, passwords left out.
+    out=$(python3 "$script_dir/tools/camera_discovery.py" \
+        --credentials "$APP_DIR/.cam" --config "$APP_DIR/frigate/config.yml" --apply \
+        --include-credential-hosts 2>&1) || rc=$?
+    log_discovery_output "$out" "$APP_DIR/.cam"
+    if [[ "$rc" -ne 0 ]]; then
+        warn "Camera discovery failed (exit $rc) - add cameras to $APP_DIR/frigate/config.yml by hand"
+    fi
+    check_discovery_result "$APP_DIR/.cam" "$APP_DIR/frigate/config.yml" "$rc"
+}
+
+# The discovery tool's output into the deploy log (and the screen), with every password from
+# the .cam file and any rtsp:// login replaced by ***.
+log_discovery_output() {
+    local out="$1" cam="$2" line pw rest
+    local -a passwords=()
+    while IFS= read -r line; do
+        line="${line%$'\r'}"
+        [[ -z "$line" || "$line" == \#* ]] && continue
+        rest="${line#* }"
+        [[ "$line" =~ ^[0-9]+(\.[0-9]+){3}[[:space:]] ]] || rest="$line"
+        pw="${rest#*:}"
+        [[ ${#pw} -ge 3 ]] && passwords+=("$pw")
+    done < "$cam"
+    while IFS= read -r line; do
+        [[ -n "$line" ]] || continue
+        for pw in ${passwords[@]+"${passwords[@]}"}; do
+            line="${line//"$pw"/***}"
+        done
+        line=$(printf '%s' "$line" | sed -E 's#(rtsp://[^:/@ ]*:)[^ ]*@#\1***@#g')
+        info "  camera discovery: $line"
+    done <<< "$out"
+}
+
+# How many cameras the Frigate config has switched on; prints nothing when that cannot be told.
+frigate_active_cameras() {
+    command -v python3 > /dev/null 2>&1 || return 0
+    python3 -I - "$1" << 'PY' 2> /dev/null || true
+import sys
+try:
+    import yaml
+    cams = (yaml.safe_load(open(sys.argv[1])) or {}).get("cameras") or {}
+except Exception:
+    sys.exit(0)
+print(sum(1 for c in cams.values() if isinstance(c, dict) and c.get("enabled", True) is not False))
+PY
+}
+
+# After discovery: say so loudly when cameras listed in .cam are not in the config. The text is
+# kept for the end-of-deploy summary and for the bot's /status (bot-status/cameras.warning).
+check_discovery_result() {
+    local cam="$1" cfg="$2" rc="$3" ip line active missing="" total=0 text=""
+    DISCOVERY_WARNING=""
+    while IFS= read -r line; do
+        ip="${line%%[[:space:]]*}"
+        [[ "$ip" =~ ^[0-9]+(\.[0-9]+){3}$ ]] || continue
+        total=$((total + 1))
+        grep -qE "@${ip//./\\.}([:/\"' ]|\$)" "$cfg" 2> /dev/null || missing="${missing:+$missing }$ip"
+    done < "$cam"
+    active=$(frigate_active_cameras "$cfg")
+    if [[ -n "$missing" ]]; then
+        text="camera discovery did not add ${missing// /, } (${total} listed in .cam): turn on ONVIF in the camera, check the login in .cam, then run discover-cameras.sh or add them to $cfg"
+    elif [[ "$total" -eq 0 && "$active" == "0" ]]; then
+        text="no cameras configured and no camera addresses in .cam: put one 'IP user:password' line per camera in .cam (multicast discovery found none)"
+    elif [[ "$rc" -ne 0 && "$active" == "0" ]]; then
+        text="camera discovery failed and no cameras are configured"
+    fi
+    if [[ -n "$text" ]]; then
+        DISCOVERY_WARNING="$text"
+        warn "$text"
+    else
+        info "Cameras in the Frigate config: ${active:-unknown}"
+    fi
+    if [[ "$INSTALL_TELEGRAM_BOT" == "true" ]]; then
+        mkdir -p "$APP_DIR/bot-status"
+        chmod 755 "$APP_DIR/bot-status"
+        if [[ -n "$text" ]]; then
+            printf '%s\n' "$text" > "$APP_DIR/bot-status/cameras.warning"
+            chmod 644 "$APP_DIR/bot-status/cameras.warning"
+        else
+            rm -f "$APP_DIR/bot-status/cameras.warning"
+        fi
     fi
 }

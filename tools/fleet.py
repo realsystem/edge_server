@@ -75,7 +75,7 @@ NODE_KEYS = {
     "ha",
 }
 OPTION_KEYS = {"mqtt", "hwaccel", "detector"}
-DETECTORS = ("cpu", "openvino")
+DETECTORS = ("auto", "cpu", "openvino", "openvino-gpu", "openvino-cpu")
 NVR_KEYS = {"storage", "archive_target", "dump_time"}
 STORAGE_KEYS = {"uuid", "mount"}
 NODE_POWER_KEYS = {"victron", "renogy"}
@@ -741,8 +741,11 @@ def settings(fleet: dict, node: str, role_override: list[str] | None = None) -> 
     put("INSTALL_HOMEASSISTANT", "ha" in roles and host)
     options = entry.get("options") or {}
     put("INSTALL_MQTT", bool(options.get("mqtt", False)))
-    put("ENABLE_HWACCEL", bool(options.get("hwaccel", False)))
-    put("FRIGATE_DETECTOR", options.get("detector", "cpu"))
+    # not in the file: left unset, so the deploy chooses (auto) or keeps what deploy.env says
+    if "hwaccel" in options:
+        put("ENABLE_HWACCEL", bool(options["hwaccel"]))
+    if "detector" in options:
+        put("FRIGATE_DETECTOR", options["detector"])
     nvr = entry.get("nvr") or {}
     storage = nvr.get("storage") or {}
     if storage.get("uuid"):
@@ -960,12 +963,12 @@ def write_one_node(
         out.append(f"    lan_subnet: {_q(env['LOCAL_SUBNET'])}")
     out += ["nodes:", f"  {node}:", f"    site: {site}", "    packaging: host"]
     out.append("    roles: [" + ", ".join(roles) + "]")
-    options = [
-        f"{k}: true"
-        for k, var in (("mqtt", "INSTALL_MQTT"), ("hwaccel", "ENABLE_HWACCEL"))
-        if on(var)
-    ]
-    if env.get("FRIGATE_DETECTOR") in DETECTORS and env["FRIGATE_DETECTOR"] != "cpu":
+    options = ["mqtt: true"] if on("INSTALL_MQTT") else []
+    if on("ENABLE_HWACCEL"):
+        options.append("hwaccel: true")
+    elif env.get("ENABLE_HWACCEL") == "false":
+        options.append("hwaccel: false")
+    if env.get("FRIGATE_DETECTOR") in DETECTORS and env["FRIGATE_DETECTOR"] != "auto":
         options.append(f"detector: {env['FRIGATE_DETECTOR']}")
     if options:
         out.append("    options: {" + ", ".join(options) + "}")
