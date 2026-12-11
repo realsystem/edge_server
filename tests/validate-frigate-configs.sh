@@ -61,6 +61,11 @@ touch "$WORK/renderD128"
 configs+=("$(generate edge-openvino deploy-edge-server.sh create_app_stack \
     FRIGATE_DETECTOR=openvino ENABLE_HWACCEL=true DRI_DEVICE="$WORK/renderD128")")
 
+# 24/7 recording with the CPU detector and the common objects, no GPU anywhere
+configs+=("$(generate edge-cpu-247 deploy-edge-server.sh create_app_stack \
+    FRIGATE_DETECTOR=cpu FRIGATE_OBJECTS=common FRIGATE_RECORD_MODE=continuous \
+    FRIGATE_RECORD_DAYS=3 FRIGATE_ALERT_DAYS=30 DRI_DEVICE="$WORK/no-gpu")")
+
 # Default config plus a camera the way discovery adds it
 mkdir -p "$WORK/discovered/frigate"
 cp "${configs[0]}" "$WORK/discovered/frigate/config.yml"
@@ -85,6 +90,15 @@ cam = cd.Camera(
 path.write_text(cd.insert_cameras(path.read_text(), [("reolink_20", cam)]))
 EOF
 configs+=("$WORK/discovered/frigate/config.yml")
+
+# A redeploy: the settings merged into a config that already holds a camera (password with
+# '#', ';' and braces) and whatever else was in it
+mkdir -p "$WORK/merged/frigate"
+cp "$WORK/discovered/frigate/config.yml" "$WORK/merged/frigate/config.yml"
+python3 "$REPO/tools/frigate_config.py" --config "$WORK/merged/frigate/config.yml" \
+    --hwaccel true --detector openvino-gpu --objects common --record-mode continuous \
+    --record-days 2 --alert-days 5 > /dev/null
+configs+=("$WORK/merged/frigate/config.yml")
 
 if [[ "${GENERATE_ONLY:-0}" == "1" ]]; then
     printf '%s\n' "${configs[@]}"
@@ -128,6 +142,35 @@ else
     fi
     failed=$((failed + 1))
 fi
+
+# The objects the presets track must exist in the label maps of both models (Frigate refuses to
+# start on an unknown label), and "everything" must come out as real labels only.
+cat > "$WORK/check_labels.py" << 'PY'
+import sys
+from pathlib import Path
+
+import frigate_config as fc
+
+labels = fc.parse_labelmap(Path(sys.argv[1]).read_text())
+missing = [p for preset in fc.PRESETS.values() for p in preset if p not in labels]
+if missing:
+    sys.exit(f"preset labels missing from the label map: {missing}")
+everything, warnings = fc.resolve_objects("all", labels)
+if warnings or "person" not in everything:
+    sys.exit(f"'all' did not resolve cleanly: {warnings}")
+print(f"{len(labels)} labels, presets present")
+PY
+for map in /openvino-model/coco_91cl_bkgr.txt /labelmap.txt; do
+    out=""
+    if docker run --rm --entrypoint cat "$IMAGE" "$map" > "$WORK/labelmap.txt" 2> /dev/null \
+        && out=$(PYTHONPATH="$REPO/tools" python3 "$WORK/check_labels.py" "$WORK/labelmap.txt" 2>&1); then
+        echo "  ok    object labels in $map ($out)"
+    else
+        echo "  FAIL  object labels in $map"
+        echo "$out" | tail -n 10 | sed 's/^/        /'
+        failed=$((failed + 1))
+    fi
+done
 
 # The camera password must reach ffmpeg intact: Frigate URL-encodes it
 # itself, so it has to be written unencoded (a pre-encoded '#' -> '%23' ended

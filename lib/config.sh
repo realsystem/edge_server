@@ -65,14 +65,23 @@ PROCESSOR_PORT="${PROCESSOR_PORT:-8090}"
 PROCESSOR_BIND="${PROCESSOR_BIND:-}"
 PROCESSOR_ADMIN_EMAIL="${PROCESSOR_ADMIN_EMAIL:-owner@edge.local}"
 PROCESSOR_WORKER_AUTH="${PROCESSOR_WORKER_AUTH:-signature}"
-# Hardware video decoding (Intel VA-API). Off by default: it fails on some GPUs/
-# camera streams (e.g. H.264 profile 100) and software decoding always works.
-ENABLE_HWACCEL="${ENABLE_HWACCEL:-false}"
+# What Frigate does (lib/frigate.sh). Empty means "not chosen": a manual run asks, a batch run
+# takes the default shown. Every one is saved in deploy.env, so --auto repeats the answer.
+#   ENABLE_HWACCEL        auto: Intel VA-API decoding when the GPU supports it | true | false
+#   FRIGATE_DETECTOR      auto: OpenVINO on the Intel GPU, else on the CPU (x86), else cpu
+#                         | openvino-gpu | openvino-cpu | cpu   ("openvino" = openvino-gpu)
+#   FRIGATE_OBJECTS       people | common (people, vehicles, animals) | all | person,dog,...
+#   FRIGATE_RECORD_MODE   motion | continuous (24/7), kept FRIGATE_RECORD_DAYS days (14);
+#                         alerts and detections FRIGATE_ALERT_DAYS days (10)
+ENABLE_HWACCEL="${ENABLE_HWACCEL:-}"
 DRI_DEVICE="${DRI_DEVICE:-/dev/dri/renderD128}"  # overridable for tests
-# Object detector: "cpu" (default, Frigate's CPU detector) or "openvino" (the Intel GPU, using
-# the SSDLite MobileNet v2 model that ships inside the pinned Frigate image). Needs the same
-# /dev/dri/renderD128; without it the deploy warns and uses cpu.
-FRIGATE_DETECTOR="${FRIGATE_DETECTOR:-cpu}"
+FRIGATE_DETECTOR="${FRIGATE_DETECTOR:-}"
+FRIGATE_OBJECTS="${FRIGATE_OBJECTS:-}"
+FRIGATE_RECORD_MODE="${FRIGATE_RECORD_MODE:-}"
+FRIGATE_RECORD_DAYS="${FRIGATE_RECORD_DAYS:-}"
+FRIGATE_ALERT_DAYS="${FRIGATE_ALERT_DAYS:-}"
+# false: leave an existing config.yml alone (the new settings go to config.yml.new only)
+FRIGATE_CONFIG_MERGE="${FRIGATE_CONFIG_MERGE:-true}"
 
 # Home Assistant that the bot's /status pings and probes. A fleet file takes it from the
 # ha node at this node's site. Without one (classic mode) the check keeps watching the

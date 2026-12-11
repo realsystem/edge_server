@@ -479,6 +479,21 @@ class TestFrigateConfig:
         assert userinfo.split(":", 1)[1] == password
         assert formatted.endswith("@10.0.0.1:554/s")
 
+    def test_raw_password_reaches_config_yml_exactly_as_frigate_expects(self):
+        # An incident: a trailing '#' was "fixed" to %23 by hand, Frigate encoded that again
+        # (%2523), the camera answered 401 and repeated failed logins locked it for a while.
+        # config.yml holds the raw password, with only '{' and '}' doubled for Frigate's own
+        # {FRIGATE_*} substitution; Frigate URL-encodes it itself.
+        password = "Ab#;{x}#"
+        cam = make_cam(password=password)
+        text = cd.insert_cameras("cameras:\n", [("reolink_20", cam)])
+        assert "%23" not in text and "%25" not in text
+        data = yaml.safe_load(text)
+        path = data["cameras"]["reolink_20"]["ffmpeg"]["inputs"][0]["path"]
+        assert path == "rtsp://admin:Ab#;{{x}}#@192.168.1.20:554/main"
+        # Frigate runs the path through str.format: the doubled braces become single again
+        assert path.format() == "rtsp://admin:Ab#;{x}#@192.168.1.20:554/main"
+
     def test_existing_userinfo_replaced(self):
         uri = cd.with_credentials("rtsp://old:old@10.0.0.1/x", cd.Credential("u", "p"))
         assert uri == "rtsp://u:p@10.0.0.1/x"
@@ -609,6 +624,55 @@ class TestMain:
         monkeypatch.setattr(cd, "ws_discover", lambda *a, **k: [])
         assert cd.main(["--credentials", str(f)]) == 0
         assert "Turn on ONVIF" in capsys.readouterr().out
+
+    def test_credential_hosts_are_probed_when_multicast_finds_nothing(
+        self, setup, camera, monkeypatch, capsys
+    ):
+        cfg, base = setup
+        args = base[:4]  # no --host: multicast only, and multicast is silent on this network
+        monkeypatch.setattr(cd, "ws_discover", lambda *a, **k: [])
+        monkeypatch.setattr(
+            cd,
+            "resolve_host",
+            lambda h: f"http://127.0.0.1:{camera.port}/onvif/device_service",
+        )
+        assert cd.main(args) == 0
+        assert "No cameras found" in capsys.readouterr().out
+        assert cd.main([*args, "--include-credential-hosts", "--apply"]) == 0
+        out = capsys.readouterr().out
+        assert "Adding 1 camera(s)" in out and "p@ss" not in out
+        assert "reolink_1" in yaml.safe_load(cfg.read_text())["cameras"]
+
+    def test_credential_host_that_does_not_answer_is_named(self, tmp_path, monkeypatch, capsys):
+        f = tmp_path / ".cam"
+        f.write_text("10.0.0.4 admin:one\n10.0.0.5 admin:two\n")
+        monkeypatch.setattr(cd, "ws_discover", lambda *a, **k: [])
+        monkeypatch.setattr(cd, "resolve_host", lambda h: None)
+        assert cd.main(["--credentials", str(f), "--include-credential-hosts"]) == 0
+        out = capsys.readouterr().out
+        assert "10.0.0.4: listed in .cam, but no ONVIF service found" in out
+        assert "10.0.0.5: listed in .cam" in out and "No cameras found" in out
+
+    def test_a_host_found_by_multicast_is_not_probed_twice(self, tmp_path, monkeypatch, capsys):
+        f = tmp_path / ".cam"
+        f.write_text("10.0.0.4 admin:one\n")
+        monkeypatch.setattr(
+            cd, "ws_discover", lambda *a, **k: ["http://10.0.0.4/onvif/device_service"]
+        )
+        asked: list[str] = []
+        monkeypatch.setattr(cd, "resolve_host", lambda h: asked.append(h))
+        monkeypatch.setattr(cd, "probe_camera", lambda x, logins: make_cam(host="10.0.0.4"))
+        assert cd.main(["--credentials", str(f), "--include-credential-hosts"]) == 0
+        assert asked == []
+
+    def test_the_backup_is_the_one_the_deploy_run_named(self, setup, monkeypatch):
+        cfg, base = setup
+        monkeypatch.setenv("FRIGATE_BACKUP_STAMP", "20260101000000")
+        first = cfg.with_name("config.yml.bak.20260101000000")
+        first.write_text("the file as the run found it")
+        assert cd.main([*base, "--apply"]) == 0
+        assert first.read_text() == "the file as the run found it"  # not overwritten
+        assert [p.name for p in cfg.parent.glob("config.yml.bak.*")] == [first.name]
 
     def test_host_without_onvif(self, tmp_path, monkeypatch, capsys):
         f = tmp_path / ".cam"

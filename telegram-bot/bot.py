@@ -868,6 +868,12 @@ def frigate_status(cfg: Config) -> tuple[list[str], list[str]]:
             problems.append(f"{name}: detector too slow, dropping frames")
     if not stats.get("cameras"):
         lines.append("  no cameras configured")
+    # The deploy leaves a note when .cam lists cameras that discovery could not add
+    # (cameras.warning in the status directory); say it here instead of just "no cameras"
+    warning = (read_text(cfg.status_dir / "cameras.warning") or "").strip()
+    if warning:
+        lines.append(f"  WARNING: {warning[:300]}")
+        problems.append("cameras: " + warning.split(":", 1)[0][:120])
     return lines, problems
 
 

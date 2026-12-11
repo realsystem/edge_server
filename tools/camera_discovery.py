@@ -892,8 +892,12 @@ def write_config(path: Path, text: str) -> Path:
     if yaml is not None:
         yaml.safe_load(text)
 
-    backup = path.with_name(f"{path.name}.bak.{time.strftime('%Y%m%d%H%M%S')}")
-    shutil.copy2(path, backup)
+    # The deploy script makes one backup per run before its first change and names it in
+    # FRIGATE_BACKUP_STAMP; keep that one (the file as the run found it) instead of a second copy.
+    stamp = os.environ.get("FRIGATE_BACKUP_STAMP") or time.strftime("%Y%m%d%H%M%S")
+    backup = path.with_name(f"{path.name}.bak.{stamp}")
+    if not backup.exists():
+        shutil.copy2(path, backup)
     tmp = path.with_name(f".{path.name}.tmp")
     tmp.write_text(text)
     st = path.stat()
@@ -929,6 +933,12 @@ def main(argv: list[str] | None = None) -> int:
         action="append",
         default=[],
         help="camera IP, IP:PORT or ONVIF URL to use instead of discovery (repeatable)",
+    )
+    parser.add_argument(
+        "--include-credential-hosts",
+        action="store_true",
+        help="also probe every camera that has its own 'IP user:pass' line in the credentials "
+        "file, whether or not multicast discovery finds it (multicast is often blocked)",
     )
     parser.add_argument("--timeout", type=float, default=3.0, help="discovery wait (seconds)")
     parser.add_argument("--interface-ip", help="local IP of the interface to discover on")
@@ -999,6 +1009,19 @@ def main(argv: list[str] | None = None) -> int:
     else:
         print(f"Searching for ONVIF cameras ({args.timeout:.0f}s)...")
         xaddrs = ws_discover(args.timeout, interface_ip=args.interface_ip)
+
+    if args.include_credential_hosts:
+        known = {urllib.parse.urlparse(x).hostname for x in xaddrs}
+        for h in credentials.by_host:
+            if h in known:
+                continue
+            url = resolve_host(h)
+            if url:
+                xaddrs.append(url)
+            else:
+                print(
+                    f"  {h}: listed in {cred_path.name}, but no ONVIF service found (is ONVIF enabled?)"
+                )
 
     if not xaddrs:
         print("No cameras found.")

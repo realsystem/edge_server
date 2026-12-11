@@ -238,8 +238,11 @@
               "detector": {
                 "type": "string",
                 "enum": [
+                  "auto",
                   "cpu",
-                  "openvino"
+                  "openvino",
+                  "openvino-gpu",
+                  "openvino-cpu"
                 ]
               }
             }

@@ -2,7 +2,7 @@
 
 Status: draft · Last updated: 2026-12-08
 
-Implemented so far: an opt-in OpenVINO (Intel GPU) detector for Frigate (`FRIGATE_DETECTOR`, `options.detector`) an opt-in CPU turbo cap (`CPU_NO_TURBO`, `lib/protect.sh`) an opt-in outside-monitor heartbeat step (`HEARTBEAT`, `HEARTBEAT_URL_FILE`, `lib/heartbeat.sh`), and unattended formatting of an extra recordings drive behind a double confirmation (`EXTERNAL_DRIVE_DEVICE` + `FORMAT_EXTERNAL_DRIVE`, `lib/storage.sh`); the Phase 1 configuration layer (`fleet.yaml`, `--config`/`--node`/`--check`/`--write-config`/`--classic`/`--role`, roles mapped onto the existing install variables, the saved fleet file for `--auto`). Also in: per-node Ed25519 keys, signed node-to-node heartbeats with acknowledgements, replay protection, a persistent outbox and the `/fleet` view with the fleet-file hash and version check (`telegram-bot/controlplane.py`, on the `autonomy-core` library; nodes that both support it exchange Autonomy v0.1 envelopes, others the original messages; the fleet file may be an owner-signed Autonomy registry, verified by each node with a pinned root key and serial, which also lists components allowed to report to a node; the Telegram copy of machine messages and the 10-minute warnings are not built). Not yet: the bot split into modules, alerts and incidents, and the `archive`, `agent` and `ha-addon` parts.
+Implemented so far: Frigate settings chosen by the deploy (auto hardware decoding and detector, OpenVINO on the GPU or CPU, detection on, tracked objects and retention; asked on a manual run, `lib/frigate.sh`, `tools/frigate_config.py`) and merged into a config that already holds cameras on a redeploy (`FRIGATE_DETECTOR`, `options.detector`) an opt-in CPU turbo cap (`CPU_NO_TURBO`, `lib/protect.sh`) an opt-in outside-monitor heartbeat step (`HEARTBEAT`, `HEARTBEAT_URL_FILE`, `lib/heartbeat.sh`), and unattended formatting of an extra recordings drive behind a double confirmation (`EXTERNAL_DRIVE_DEVICE` + `FORMAT_EXTERNAL_DRIVE`, `lib/storage.sh`); the Phase 1 configuration layer (`fleet.yaml`, `--config`/`--node`/`--check`/`--write-config`/`--classic`/`--role`, roles mapped onto the existing install variables, the saved fleet file for `--auto`). Also in: per-node Ed25519 keys, signed node-to-node heartbeats with acknowledgements, replay protection, a persistent outbox and the `/fleet` view with the fleet-file hash and version check (`telegram-bot/controlplane.py`, on the `autonomy-core` library; nodes that both support it exchange Autonomy v0.1 envelopes, others the original messages; the fleet file may be an owner-signed Autonomy registry, verified by each node with a pinned root key and serial, which also lists components allowed to report to a node; the Telegram copy of machine messages and the 10-minute warnings are not built). Not yet: the bot split into modules, alerts and incidents, and the `archive`, `agent` and `ha-addon` parts.
 
 ## Goals and principles
 
@@ -96,7 +96,7 @@ nodes:
     site: site-a
     packaging: host
     roles: [nvr, power]          # base is always on
-    options: {mqtt: false, hwaccel: false, detector: cpu}  # detector: cpu | openvino
+    options: {mqtt: false, hwaccel: true, detector: auto}  # detector: auto | cpu | openvino-gpu | openvino-cpu
     bot_id: 200000001
     tailscale: site-a-nvr
     lan: 192.168.1.10

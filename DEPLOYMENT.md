@@ -38,6 +38,11 @@ sudo -E ./deploy-edge-server.sh
 | `EXTERNAL_DRIVE_DEVICE`, `FORMAT_EXTERNAL_DRIVE` | Format an empty extra drive without prompts: `/dev/sdb` and `yes-erase-/dev/sdb` (both needed; refuses mounted, system, or non-empty disks; never saved). See the README, section 3 | off |
 | `LOCAL_SUBNET` | Allowed subnet for firewall | (detected from the ethernet interface) |
 | `TIMEZONE` | Server timezone | the zone the machine is already set to, else `UTC` |
+| `ENABLE_HWACCEL` | VA-API video decoding: `auto`, `true`, `false` | `auto` (on when the Intel GPU supports it) |
+| `FRIGATE_DETECTOR` | Object detector: `auto`, `openvino-gpu`, `openvino-cpu`, `cpu` | `auto` |
+| `FRIGATE_OBJECTS` | Tracked objects: `people`, `common`, `all` or `person,dog,...` | `people` (asked on a manual run) |
+| `FRIGATE_RECORD_MODE`, `FRIGATE_RECORD_DAYS`, `FRIGATE_ALERT_DAYS` | `motion` or `continuous` (24/7), days of footage, days of alerts | `motion`, `14`, `10` |
+| `FRIGATE_CONFIG_MERGE` | `false` leaves an existing `frigate/config.yml` alone | `true` (the settings above are merged into it, cameras untouched) |
 | `HA_HOST`, `HA_PORT` | Home Assistant the bot's `/status` pings (empty `HA_HOST` = off) | the address in `LEGACY_HA_HOST` (`lib/config.sh`), `8123` (classic mode; fleet mode: the `ha` node at the site) |
 | `--config FILE --node NAME` | Fleet mode: settings from the node's entry in a fleet file (see the README) | off |
 | `MQTT_USER` | MQTT broker username | `admin` |

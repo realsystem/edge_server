@@ -313,6 +313,25 @@ class TestStatus:
         assert "Edge server: OK" in text and "placeholder: disabled" in text
         assert "NO VIDEO" not in text
 
+    def test_discovery_warning_from_the_deploy_is_shown_and_counted(self, telegram, frigate, host):
+        frigate.routes["/api/stats"] = (200, {"cameras": {}})
+        status = host / "status"
+        status.mkdir()
+        b = make_bot(telegram, frigate, host, status_dir=status)
+        (status / "cameras.warning").write_text(
+            "camera discovery did not add 10.0.0.4 (1 listed in .cam): turn on ONVIF\n"
+        )
+        text = bot.build_status(b.cfg, lambda s: None)
+        assert "no cameras configured" in text
+        assert "WARNING: camera discovery did not add 10.0.0.4" in text
+        assert "problem(s)" in text and "cameras: camera discovery did not add 10.0.0.4" in text
+
+    def test_no_warning_file_means_no_extra_line(self, telegram, frigate, host):
+        frigate.routes["/api/stats"] = (200, {"cameras": {}})
+        b = make_bot(telegram, frigate, host, status_dir=host / "status")
+        text = bot.build_status(b.cfg, lambda s: None)
+        assert "no cameras configured" in text and "WARNING" not in text
+
     def test_unknown_config_still_flags_dead_camera(self, telegram, frigate, host):
         frigate.routes["/api/stats"] = (200, {"cameras": {"gate": {"camera_fps": 0.0}}})
         del frigate.routes["/api/config"]  # 404: cannot tell, so assume it should be running

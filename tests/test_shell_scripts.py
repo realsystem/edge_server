@@ -455,13 +455,31 @@ class TestFrigateConfigPreserved:
 
     def test_redeploy_keeps_existing_config(self, stub_path, tmp_path, script, func, extra_env):
         cfg = self.seed(tmp_path)
-        frigate, result = self.run(stub_path, tmp_path, script, func, extra_env)
+        frigate, result = self.run(
+            stub_path, tmp_path, script, func, extra_env, FRIGATE_CONFIG_MERGE="false"
+        )
         assert cfg.read_text() == CUSTOM_FRIGATE
         assert stat.S_IMODE(cfg.stat().st_mode) == 0o600
         new = frigate / "config.yml.new"
         assert "mqtt" in yaml.safe_load(new.read_text())
         assert stat.S_IMODE(new.stat().st_mode) == 0o600
         assert "Kept existing Frigate config" in result.stdout
+
+    def test_redeploy_merges_settings_and_keeps_the_cameras(
+        self, stub_path, tmp_path, script, func, extra_env
+    ):
+        cfg = self.seed(tmp_path)
+        frigate, result = self.run(stub_path, tmp_path, script, func, extra_env)
+        data = yaml.safe_load(cfg.read_text())
+        assert data["cameras"] == {"barn_cam": {"enabled": True}}
+        assert data["detect"] == {"enabled": True} and data["objects"]["track"] == ["person"]
+        assert (
+            "# my cameras\ncameras:\n  barn_cam:" in cfg.read_text()
+        )  # the comment stays on its key
+        assert stat.S_IMODE(cfg.stat().st_mode) == 0o600
+        backups = list(frigate.glob("config.yml.bak.*"))
+        assert len(backups) == 1 and backups[0].read_text() == CUSTOM_FRIGATE
+        assert "Updated Frigate settings" in result.stdout
 
     def test_overwrite_flag_regenerates_with_backup(
         self, stub_path, tmp_path, script, func, extra_env
@@ -491,6 +509,7 @@ class TestFrigateOnlyDefault:
         full_env = {
             "EDGE_SERVER_DIR": str(tmp_path / "app"),
             "EDGE_STORAGE_DIR": str(tmp_path / "storage"),
+            "FRIGATE_CONFIG_MERGE": "false",  # these tests are about MQTT, not Frigate's settings
             **env,
         }
         result = run_sourced("deploy-edge-server.sh", body, stub_path, full_env)
@@ -846,10 +865,146 @@ class TestDiscoverCamerasInDeploy:
         _, result = self.run(stub_path, tmp_path, CAM_CREDENTIALS_FILE=str(cam))
         assert "add cameras to" in result.stdout
 
+    def test_every_camera_with_its_own_line_is_asked_directly(
+        self, stub_path, tmp_path, fake_python
+    ):
+        cam = tmp_path / "my.cam"
+        cam.write_text("10.0.0.4 admin:one\n")
+        self.run(stub_path, tmp_path, CAM_CREDENTIALS_FILE=str(cam))
+        assert "--include-credential-hosts" in fake_python.read_text()
+
     def test_deploy_main_runs_discovery_before_start(self):
         text = deploy_text()
         main_body = text[text.index("run_deploy() {") :]
         assert main_body.index("discover_cameras") < main_body.index("start_services")
+
+
+class TestDiscoveryResult:
+    """What the deploy says about discovery: logged output, a WARN when cameras are missing."""
+
+    CONFIG = "cameras:\n  placeholder_camera:\n    enabled: false\n"
+
+    @pytest.fixture
+    def tool(self, stub_path):
+        """python3 that plays the discovery tool (printing DISCOVERY_OUT, adding the cameras of
+        DISCOVERY_ADD to the config) and runs anything else for real."""
+        py = stub_path / "python3"
+        py.write_text(
+            "#!/usr/bin/env bash\n"
+            'if [[ "$*" == *camera_discovery.py* ]]; then\n'
+            '    printf "%s\\n" "${DISCOVERY_OUT:-}"\n'
+            '    cfg=""; prev=""\n'
+            '    for a in "$@"; do [[ "$prev" == "--config" ]] && cfg="$a"; prev="$a"; done\n'
+            "    for ip in ${DISCOVERY_ADD:-}; do\n"
+            '        printf "  cam_%s:\\n    enabled: true\\n    ffmpeg:\\n      inputs:\\n'
+            '        - path: \\"rtsp://admin:pw@%s:554/s\\"\\n" "${ip##*.}" "$ip" >> "$cfg"\n'
+            "    done\n"
+            "    exit ${DISCOVERY_RC:-0}\n"
+            "fi\n"
+            f'exec {sys.executable} "$@"\n'
+        )
+        py.chmod(0o755)
+
+    def run(self, stub_path, tmp_path, cam_text, **env):
+        app = tmp_path / "app"
+        (app / "frigate").mkdir(parents=True, exist_ok=True)
+        (app / "frigate" / "config.yml").write_text(self.CONFIG)
+        cam = tmp_path / "my.cam"
+        cam.write_text(cam_text)
+        full_env = {
+            "EDGE_SERVER_DIR": str(app),
+            "CAM_CREDENTIALS_FILE": str(cam),
+            "INSTALL_TELEGRAM_BOT": "true",
+            **env,
+        }
+        result = run_sourced("deploy-edge-server.sh", "discover_cameras", stub_path, full_env)
+        assert result.returncode == 0, result.stdout + result.stderr
+        return app, result
+
+    CAMS = "10.0.0.4 admin:Pa#ss{1}\n10.0.0.5 admin:other\n"
+
+    def test_cameras_that_were_not_added_are_a_warning(self, stub_path, tmp_path, tool):
+        app, result = self.run(
+            stub_path, tmp_path, self.CAMS, DISCOVERY_OUT="No cameras found.", DISCOVERY_ADD=""
+        )
+        assert "camera discovery did not add 10.0.0.4, 10.0.0.5 (2 listed in .cam)" in result.stdout
+        note = (app / "bot-status" / "cameras.warning").read_text()
+        assert "10.0.0.4, 10.0.0.5" in note
+
+    def test_only_the_missing_ones_are_named(self, stub_path, tmp_path, tool):
+        app, result = self.run(stub_path, tmp_path, self.CAMS, DISCOVERY_ADD="10.0.0.4")
+        assert "did not add 10.0.0.5 (2 listed in .cam)" in result.stdout
+        assert "10.0.0.4," not in result.stdout.split("did not add")[1]
+
+    def test_all_cameras_added_means_no_warning_and_no_note(self, stub_path, tmp_path, tool):
+        bot_status = tmp_path / "app" / "bot-status"
+        bot_status.mkdir(parents=True)
+        (bot_status / "cameras.warning").write_text("old problem\n")
+        app, result = self.run(stub_path, tmp_path, self.CAMS, DISCOVERY_ADD="10.0.0.4 10.0.0.5")
+        assert "did not add" not in result.stdout
+        assert "Cameras in the Frigate config: 2" in result.stdout
+        assert not (app / "bot-status" / "cameras.warning").exists()
+
+    def test_logins_without_addresses_and_no_cameras_is_a_warning(self, stub_path, tmp_path, tool):
+        _, result = self.run(stub_path, tmp_path, "admin:secret\n")
+        assert "no cameras configured and no camera addresses in .cam" in result.stdout
+
+    def test_the_tool_output_is_logged_without_passwords(self, stub_path, tmp_path, tool):
+        out = (
+            "  10.0.0.4  REOLINK RLC-510A  login: admin\n"
+            "password Pa#ss{1} was refused; url rtsp://admin:Pa#ss{1}@10.0.0.4:554/x\n"
+            "other rtsp://admin:never-listed@10.0.0.9/x"
+        )
+        _, result = self.run(stub_path, tmp_path, self.CAMS, DISCOVERY_OUT=out)
+        assert "camera discovery:   10.0.0.4  REOLINK RLC-510A  login: admin" in result.stdout
+        assert "Pa#ss" not in result.stdout and "never-listed" not in result.stdout
+        assert "rtsp://admin:***@10.0.0.9/x" in result.stdout
+
+    def test_a_failing_tool_shows_its_output_and_the_exit_code(self, stub_path, tmp_path, tool):
+        _, result = self.run(
+            stub_path, tmp_path, self.CAMS, DISCOVERY_OUT="Traceback: boom", DISCOVERY_RC="3"
+        )
+        assert "camera discovery: Traceback: boom" in result.stdout
+        assert "Camera discovery failed (exit 3)" in result.stdout
+
+    def test_the_summary_repeats_the_warning(self, stub_path, tmp_path, tool):
+        app = tmp_path / "app"
+        (app / "frigate").mkdir(parents=True)
+        body = 'DISCOVERY_WARNING="camera discovery did not add 10.0.0.4"\nshow_summary'
+        result = run_sourced(
+            "deploy-edge-server.sh", body, stub_path, {"EDGE_SERVER_DIR": str(app)}
+        )
+        assert "WARNING: camera discovery did not add 10.0.0.4" in result.stdout
+
+
+class TestStorageMessage:
+    def run(self, stub_path, tmp_path, **env):
+        full_env = {
+            "EDGE_SERVER_DIR": str(tmp_path / "app"),
+            "EDGE_STORAGE_DIR": str(tmp_path / "storage"),
+            "EXTERNAL_DRIVE_UUID": "",
+            **env,
+        }
+        result = run_sourced("deploy-edge-server.sh", "configure_storage", stub_path, full_env)
+        assert result.returncode == 0, result.stdout + result.stderr
+        return result
+
+    def test_a_drive_already_mounted_there_is_not_a_warning(self, stub_path, tmp_path):
+        findmnt = stub_path / "findmnt"
+        findmnt.write_text('#!/usr/bin/env bash\necho "/dev/sdb1 3.6T 2.9T"\n')
+        findmnt.chmod(0o755)
+        result = self.run(stub_path, tmp_path)
+        assert "/dev/sdb1 is already mounted there (2.9T free of 3.6T)" in result.stdout
+        assert "No external drive UUID" not in result.stdout
+        assert (tmp_path / "storage" / "frigate" / "recordings").is_dir()
+
+    def test_nothing_mounted_still_warns(self, stub_path, tmp_path):
+        findmnt = stub_path / "findmnt"
+        findmnt.write_text("#!/usr/bin/env bash\nexit 1\n")
+        findmnt.chmod(0o755)
+        result = self.run(stub_path, tmp_path)
+        assert "No external drive UUID specified and nothing is mounted at" in result.stdout
+        assert "will use the system disk" in result.stdout
 
 
 class TestDiscoverCamerasWrapper:
@@ -942,7 +1097,8 @@ class TestFrigateMaskFormat:
         cfg = yaml.safe_load((tmp_path / "app" / "frigate" / "config.yml").read_text())
         nulls = [k for k, v in cfg.items() if v is None]
         assert nulls == []
-        assert "ffmpeg" not in cfg  # hwaccel is opt-in
+        # decoding is set explicitly: [] is software, so Frigate does not pick VA-API itself
+        assert cfg["ffmpeg"] == {"hwaccel_args": []}
 
     def test_kept_config_repaired_with_backup(self, stub_path, tmp_path):
         frigate = tmp_path / "app" / "frigate"
@@ -978,7 +1134,7 @@ class TestFrigateMaskFormat:
             "deploy-edge-server.sh",
             "create_app_stack",
             stub_path,
-            {"EDGE_SERVER_DIR": str(tmp_path / "app")},
+            {"EDGE_SERVER_DIR": str(tmp_path / "app"), "FRIGATE_CONFIG_MERGE": "false"},
         )
         assert cfg.read_text() == "mqtt:\n  enabled: false\ncameras:\n  a:\n    enabled: true\n"
         assert not list(frigate.glob("config.yml.bak.*"))
@@ -1035,15 +1191,33 @@ def test_hwaccel_enabled_only_on_request(stub_path, tmp_path, script, func, env)
 
 
 # --------------------------------------------------------------------------
-# OpenVINO detector (FRIGATE_DETECTOR) is opt-in
+# What Frigate does: decoding, detector, objects, retention (lib/frigate.sh)
 # --------------------------------------------------------------------------
 
+OPENVINO_MODEL_BLOCK = {
+    "path": "/openvino-model/ssdlite_mobilenet_v2.xml",
+    "width": 300,
+    "height": 300,
+    "input_tensor": "nhwc",
+    "input_pixel_format": "bgr",
+    "labelmap_path": "/openvino-model/coco_91cl_bkgr.txt",
+}
 
-class TestOpenvinoDetector:
+
+class TestFrigateChoices:
+    """Detector and decoding follow the hardware unless told otherwise (auto)."""
+
+    @pytest.fixture(autouse=True)
+    def machine(self, stub_path):
+        uname = stub_path / "uname"
+        uname.write_text('#!/usr/bin/env bash\necho "${FAKE_ARCH:-x86_64}"\n')
+        uname.chmod(0o755)
+
     def stack(self, stub_path, tmp_path, **env):
         full_env = {
             "EDGE_SERVER_DIR": str(tmp_path / "app"),
             "EDGE_STORAGE_DIR": str(tmp_path / "storage"),
+            "DRI_DEVICE": str(tmp_path / "no-gpu"),
             **env,
         }
         result = run_sourced("deploy-edge-server.sh", "create_app_stack", stub_path, full_env)
@@ -1058,92 +1232,305 @@ class TestOpenvinoDetector:
         device.touch()
         return str(device)
 
-    def test_default_is_the_cpu_detector(self, stub_path, tmp_path):
-        cfg, compose, _ = self.stack(stub_path, tmp_path)
+    @pytest.fixture
+    def intel(self, tmp_path, gpu):
+        vendor = tmp_path / "vendor"
+        vendor.write_text("0x8086\n")
+        return {"DRI_DEVICE": gpu, "DRI_VENDOR_FILE": str(vendor)}
+
+    def test_intel_gpu_gets_openvino_gpu_and_vaapi(self, stub_path, tmp_path, intel):
+        cfg, compose, result = self.stack(stub_path, tmp_path, **intel)
+        assert cfg["detectors"] == {"ov": {"type": "openvino", "device": "GPU"}}
+        assert cfg["model"] == OPENVINO_MODEL_BLOCK
+        assert cfg["ffmpeg"]["hwaccel_args"] == "preset-vaapi"
+        assert cfg["detect"] == {"enabled": True}
+        assert len(compose["services"]["frigate"]["devices"]) == 1
+        assert "Hardware decoding: on (auto" in result.stdout
+        assert "Object detector: openvino-gpu (auto" in result.stdout
+
+    def test_no_gpu_on_x86_gets_openvino_on_the_cpu(self, stub_path, tmp_path):
+        cfg, compose, result = self.stack(stub_path, tmp_path)
+        assert cfg["detectors"] == {"ov": {"type": "openvino", "device": "CPU"}}
+        assert cfg["model"] == OPENVINO_MODEL_BLOCK
+        assert cfg["ffmpeg"] == {"hwaccel_args": []}
+        assert "devices" not in compose["services"]["frigate"]
+        assert "Hardware decoding: off (auto" in result.stdout
+
+    def test_no_gpu_on_another_architecture_gets_the_cpu_detector(self, stub_path, tmp_path):
+        cfg, _, _ = self.stack(stub_path, tmp_path, FAKE_ARCH="aarch64")
         assert cfg["detectors"] == {"cpu1": {"type": "cpu", "num_threads": 2}}
         assert "model" not in cfg
-        assert "devices" not in compose["services"]["frigate"]
 
-    def test_openvino_writes_the_documented_blocks(self, stub_path, tmp_path, gpu):
+    def test_cpu_can_be_asked_for_on_an_intel_machine(self, stub_path, tmp_path, intel):
+        cfg, compose, _ = self.stack(stub_path, tmp_path, FRIGATE_DETECTOR="cpu", **intel)
+        assert list(cfg["detectors"]) == ["cpu1"] and "model" not in cfg
+        assert len(compose["services"]["frigate"]["devices"]) == 1  # still there for decoding
+
+    def test_legacy_openvino_means_the_gpu(self, stub_path, tmp_path, gpu):
         cfg, compose, _ = self.stack(
             stub_path, tmp_path, FRIGATE_DETECTOR="openvino", DRI_DEVICE=gpu
         )
-        assert cfg["detectors"] == {
-            "ov": {
-                "type": "openvino",
-                "device": "GPU",
-                "model": {"path": "/openvino-model/ssdlite_mobilenet_v2.xml"},
-            }
-        }
-        assert cfg["model"] == {
-            "width": 300,
-            "height": 300,
-            "input_tensor": "nhwc",
-            "input_pixel_format": "bgr",
-            "labelmap_path": "/openvino-model/coco_91cl_bkgr.txt",
-        }
-        # the GPU reaches the container, but decoding stays in software unless asked for
+        assert cfg["detectors"]["ov"]["device"] == "GPU"
         assert compose["services"]["frigate"]["devices"]
-        assert "ffmpeg" not in cfg
 
-    def test_openvino_and_hwaccel_together(self, stub_path, tmp_path, gpu):
-        cfg, compose, _ = self.stack(
-            stub_path,
-            tmp_path,
-            FRIGATE_DETECTOR="openvino",
-            ENABLE_HWACCEL="true",
-            DRI_DEVICE=gpu,
-        )
-        assert cfg["detectors"]["ov"]["type"] == "openvino"
+    def test_decoding_can_be_switched_off(self, stub_path, tmp_path, intel):
+        cfg, compose, _ = self.stack(stub_path, tmp_path, ENABLE_HWACCEL="false", **intel)
+        assert cfg["ffmpeg"] == {"hwaccel_args": []}
+        assert compose["services"]["frigate"]["devices"]  # the detector still needs the GPU
+
+    def test_failing_vainfo_turns_auto_decoding_off(self, stub_path, tmp_path, intel):
+        vainfo = stub_path / "vainfo"
+        vainfo.write_text("#!/usr/bin/env bash\nexit 1\n")
+        vainfo.chmod(0o755)
+        cfg, _, result = self.stack(stub_path, tmp_path, **intel)
+        assert cfg["ffmpeg"] == {"hwaccel_args": []}
+        assert "Hardware decoding: off (auto" in result.stdout
+
+    def test_working_vainfo_turns_auto_decoding_on_for_any_gpu(self, stub_path, tmp_path, gpu):
+        vainfo = stub_path / "vainfo"
+        vainfo.write_text("#!/usr/bin/env bash\nexit 0\n")
+        vainfo.chmod(0o755)
+        cfg, _, _ = self.stack(stub_path, tmp_path, DRI_DEVICE=gpu)
         assert cfg["ffmpeg"]["hwaccel_args"] == "preset-vaapi"
-        assert len(compose["services"]["frigate"]["devices"]) == 1
 
-    def test_without_a_gpu_falls_back_to_cpu_with_a_warning(self, stub_path, tmp_path):
-        cfg, compose, result = self.stack(
-            stub_path,
-            tmp_path,
-            FRIGATE_DETECTOR="openvino",
-            DRI_DEVICE=str(tmp_path / "missing"),
-        )
+    def test_a_gpu_that_is_not_intel_stays_off_in_auto(self, stub_path, tmp_path, gpu):
+        vendor = tmp_path / "vendor"
+        vendor.write_text("0x1002\n")
+        cfg, _, _ = self.stack(stub_path, tmp_path, DRI_DEVICE=gpu, DRI_VENDOR_FILE=str(vendor))
+        assert cfg["ffmpeg"] == {"hwaccel_args": []}
+        assert cfg["detectors"]["ov"]["device"] == "CPU"
+
+    def test_forced_decoding_without_a_gpu_warns(self, stub_path, tmp_path):
+        cfg, compose, result = self.stack(stub_path, tmp_path, ENABLE_HWACCEL="true")
+        assert cfg["ffmpeg"] == {"hwaccel_args": []}
+        assert "ENABLE_HWACCEL=true but no /dev/dri/renderD128" in result.stdout
+        assert "devices" not in compose["services"]["frigate"]
+
+    def test_the_gpu_detector_without_a_gpu_falls_back_to_cpu_with_a_warning(
+        self, stub_path, tmp_path
+    ):
+        cfg, compose, result = self.stack(stub_path, tmp_path, FRIGATE_DETECTOR="openvino-gpu")
         assert list(cfg["detectors"]) == ["cpu1"] and "model" not in cfg
         assert "devices" not in compose["services"]["frigate"]
-        assert "FRIGATE_DETECTOR=openvino but no /dev/dri/renderD128" in result.stdout
+        assert "FRIGATE_DETECTOR=openvino-gpu but no /dev/dri/renderD128" in result.stdout
 
-    def test_unknown_value_uses_cpu_with_a_warning(self, stub_path, tmp_path, gpu):
-        cfg, _, result = self.stack(stub_path, tmp_path, FRIGATE_DETECTOR="tpu", DRI_DEVICE=gpu)
-        assert list(cfg["detectors"]) == ["cpu1"]
-        assert "FRIGATE_DETECTOR=tpu is not cpu or openvino" in result.stdout
-
-    def test_redeploy_keeps_the_edited_config_and_writes_new(self, stub_path, tmp_path, gpu):
-        frigate = tmp_path / "app" / "frigate"
-        frigate.mkdir(parents=True)
-        (frigate / "config.yml").write_text(CUSTOM_FRIGATE)
-        self.stack(stub_path, tmp_path, FRIGATE_DETECTOR="openvino", DRI_DEVICE=gpu)
-        assert (frigate / "config.yml").read_text() == CUSTOM_FRIGATE
-        new = yaml.safe_load((frigate / "config.yml.new").read_text())
-        assert new["detectors"]["ov"]["type"] == "openvino"
-
-    def test_overwrite_regenerates_with_openvino(self, stub_path, tmp_path, gpu):
-        frigate = tmp_path / "app" / "frigate"
-        frigate.mkdir(parents=True)
-        (frigate / "config.yml").write_text(CUSTOM_FRIGATE)
-        self.stack(
-            stub_path,
-            tmp_path,
-            FRIGATE_DETECTOR="openvino",
-            DRI_DEVICE=gpu,
-            FRIGATE_CONFIG_OVERWRITE="true",
+    def test_unknown_detector_uses_auto_with_a_warning(self, stub_path, tmp_path, intel):
+        cfg, _, result = self.stack(stub_path, tmp_path, FRIGATE_DETECTOR="tpu", **intel)
+        assert cfg["detectors"]["ov"]["device"] == "GPU"
+        assert (
+            "FRIGATE_DETECTOR=tpu is not auto, cpu, openvino-gpu or openvino-cpu" in result.stdout
         )
+
+    def test_the_old_comment_that_said_off_is_gone(self, stub_path, tmp_path):
+        self.stack(stub_path, tmp_path)
+        text = (tmp_path / "app" / "frigate" / "config.yml").read_text()
+        assert "hardware acceleration (preset-vaapi) off" not in text
+
+    def test_overwrite_regenerates_with_the_choices(self, stub_path, tmp_path, intel):
+        frigate = tmp_path / "app" / "frigate"
+        frigate.mkdir(parents=True)
+        (frigate / "config.yml").write_text(CUSTOM_FRIGATE)
+        self.stack(stub_path, tmp_path, FRIGATE_CONFIG_OVERWRITE="true", **intel)
         cfg = yaml.safe_load((frigate / "config.yml").read_text())
         assert cfg["detectors"]["ov"]["type"] == "openvino"
         assert len(list(frigate.glob("config.yml.bak.*"))) == 1
 
-    def test_the_setting_is_saved_for_auto(self):
+    @pytest.mark.parametrize(
+        "name",
+        [
+            "ENABLE_HWACCEL",
+            "FRIGATE_DETECTOR",
+            "FRIGATE_OBJECTS",
+            "FRIGATE_RECORD_MODE",
+            "FRIGATE_RECORD_DAYS",
+            "FRIGATE_ALERT_DAYS",
+            "FRIGATE_CONFIG_MERGE",
+        ],
+    )
+    def test_the_setting_is_saved_for_auto(self, name):
         result = run_bash(
             f"source {REPO}/lib/settings.sh; "
-            'printf "%s\\n" "${SAVED_SETTINGS[@]}" | grep -x FRIGATE_DETECTOR'
+            f'printf "%s\\n" "${{SAVED_SETTINGS[@]}}" | grep -x {name}'
         )
         assert result.returncode == 0, result.stdout + result.stderr
+
+
+class TestFrigateObjectsAndRetention:
+    def stack(self, stub_path, tmp_path, **env):
+        full_env = {
+            "EDGE_SERVER_DIR": str(tmp_path / "app"),
+            "EDGE_STORAGE_DIR": str(tmp_path / "storage"),
+            "DRI_DEVICE": str(tmp_path / "no-gpu"),
+            "FRIGATE_DETECTOR": "cpu",
+            **env,
+        }
+        result = run_sourced("deploy-edge-server.sh", "create_app_stack", stub_path, full_env)
+        assert result.returncode == 0, result.stdout + result.stderr
+        cfg = yaml.safe_load((tmp_path / "app" / "frigate" / "config.yml").read_text())
+        return cfg, result
+
+    def test_defaults_track_people_and_keep_motion_for_two_weeks(self, stub_path, tmp_path):
+        cfg, _ = self.stack(stub_path, tmp_path)
+        assert cfg["objects"]["track"] == ["person"]
+        assert cfg["record"] == {
+            "enabled": True,
+            "continuous": {"days": 0},
+            "motion": {"days": 14},
+            "alerts": {"retain": {"days": 10}},
+            "detections": {"retain": {"days": 10}},
+        }
+
+    def test_the_common_preset(self, stub_path, tmp_path):
+        cfg, _ = self.stack(stub_path, tmp_path, FRIGATE_OBJECTS="common")
+        assert cfg["objects"]["track"] == [
+            "person", "car", "motorcycle", "bicycle", "bus", "dog",
+            "cat", "horse", "cow", "sheep", "bird", "bear",
+        ]  # fmt: skip
+
+    def test_a_custom_list(self, stub_path, tmp_path):
+        cfg, _ = self.stack(stub_path, tmp_path, FRIGATE_OBJECTS="person, Dog,truck")
+        assert cfg["objects"]["track"] == ["person", "dog", "truck"]
+
+    def test_a_custom_list_cannot_inject_yaml(self, stub_path, tmp_path):
+        cfg, result = self.stack(stub_path, tmp_path, FRIGATE_OBJECTS="person,x\ncameras: {}")
+        assert cfg["objects"]["track"] == ["person", "x"]  # the injected line is not a label
+        assert "object 'cameras: {}' is not a label name" in result.stdout
+        assert list(cfg["cameras"]) == ["placeholder_camera"]
+
+    def test_everything_without_the_label_map_falls_back_with_a_warning(self, stub_path, tmp_path):
+        # the docker stub cannot print the model's label map
+        cfg, result = self.stack(stub_path, tmp_path, FRIGATE_OBJECTS="all")
+        assert "bus" in cfg["objects"]["track"] and len(cfg["objects"]["track"]) == 12
+        assert "FRIGATE_OBJECTS=all needs the model's label map" in result.stdout
+
+    def test_everything_uses_the_label_map_and_leaves_the_placeholders_out(
+        self, stub_path, tmp_path
+    ):
+        docker = stub_path / "docker"
+        docker.write_text(
+            "#!/usr/bin/env bash\n"
+            'echo "docker $*" >> "$STUB_LOG"\n'
+            '[[ "$*" == *" cat "* ]] && printf "0 background\\n1 person\\n2 bicycle\\n'
+            '5 airplan\\n12 street sign\\n26 hat\\n" \n'
+            "exit 0\n"
+        )
+        docker.chmod(0o755)
+        cfg, _ = self.stack(stub_path, tmp_path, FRIGATE_OBJECTS="all")
+        assert cfg["objects"]["track"] == ["person", "bicycle", "airplan"]  # spelled as the file
+
+    def test_a_label_the_model_does_not_know_is_left_out(self, stub_path, tmp_path):
+        docker = stub_path / "docker"
+        docker.write_text(
+            "#!/usr/bin/env bash\n"
+            '[[ "$*" == *" cat "* ]] && printf "1 person\\n5 airplan\\n"\n'
+            "exit 0\n"
+        )
+        docker.chmod(0o755)
+        cfg, result = self.stack(stub_path, tmp_path, FRIGATE_OBJECTS="person,airplane")
+        assert cfg["objects"]["track"] == ["person"]
+        assert (
+            "object 'airplane' is not in the model's label map (the model calls it 'airplan')"
+            in result.stdout
+        )
+
+    def test_twenty_four_seven(self, stub_path, tmp_path):
+        cfg, _ = self.stack(
+            stub_path,
+            tmp_path,
+            FRIGATE_RECORD_MODE="continuous",
+            FRIGATE_RECORD_DAYS="3",
+            FRIGATE_ALERT_DAYS="30",
+        )
+        assert cfg["record"]["continuous"] == {"days": 3}
+        assert cfg["record"]["motion"] == {"days": 3}
+        assert cfg["record"]["alerts"] == {"retain": {"days": 30}}
+
+    def test_bad_numbers_use_the_defaults(self, stub_path, tmp_path):
+        cfg, result = self.stack(stub_path, tmp_path, FRIGATE_RECORD_DAYS="soon")
+        assert cfg["record"]["motion"] == {"days": 14}
+        assert "FRIGATE_RECORD_DAYS=soon is not a number of days" in result.stdout
+
+    def test_a_redeploy_applies_changes_and_keeps_cameras_and_comments(self, stub_path, tmp_path):
+        frigate = tmp_path / "app" / "frigate"
+        frigate.mkdir(parents=True)
+        seeded = (
+            "mqtt:\n  enabled: false\n\ndetectors:\n  cpu1:\n    type: cpu\n\n"
+            "record:\n  enabled: true\n\ncameras:\n"
+            "  reolink_20:  # REOLINK RLC-510A (added by camera discovery)\n"
+            "    enabled: true\n    ffmpeg:\n      inputs:\n"
+            '        - path: "rtsp://admin:p#ss {{{{x}}}}@10.0.0.4:554/s"\n'
+            "          roles: [detect, record]\n"
+        )
+        (frigate / "config.yml").write_text(seeded)
+        _, result = self.stack(
+            stub_path,
+            tmp_path,
+            FRIGATE_DETECTOR="openvino-cpu",
+            FRIGATE_OBJECTS="common",
+            FRIGATE_RECORD_MODE="continuous",
+            FRIGATE_RECORD_DAYS="2",
+        )
+        text = (frigate / "config.yml").read_text()
+        assert text.endswith(seeded[seeded.index("cameras:") :])  # byte for byte
+        data = yaml.safe_load(text)
+        assert data["detectors"] == {"ov": {"type": "openvino", "device": "CPU"}}
+        assert data["objects"]["track"][:3] == ["person", "car", "motorcycle"]
+        assert data["record"]["continuous"] == {"days": 2}
+        assert data["detect"] == {"enabled": True}
+        assert len(list(frigate.glob("config.yml.bak.*"))) == 1
+        assert "Updated Frigate settings" in result.stdout
+
+    def test_a_second_redeploy_changes_nothing(self, stub_path, tmp_path):
+        self.stack(stub_path, tmp_path)
+        cfg = tmp_path / "app" / "frigate" / "config.yml"
+        # a kept config: run again over the file the first run wrote
+        first = cfg.read_text()
+        self.stack(stub_path, tmp_path)
+        assert cfg.read_text() == first
+        assert not list(cfg.parent.glob("config.yml.bak.*"))
+
+    def test_merge_off_leaves_the_file_alone(self, stub_path, tmp_path):
+        frigate = tmp_path / "app" / "frigate"
+        frigate.mkdir(parents=True)
+        (frigate / "config.yml").write_text(CUSTOM_FRIGATE)
+        _, result = self.stack(stub_path, tmp_path, FRIGATE_CONFIG_MERGE="false")
+        assert (frigate / "config.yml").read_text() == CUSTOM_FRIGATE
+        assert "FRIGATE_CONFIG_MERGE=false" in result.stdout
+
+    def test_a_config_frigate_rejects_is_not_applied(self, stub_path, tmp_path):
+        frigate = tmp_path / "app" / "frigate"
+        frigate.mkdir(parents=True)
+        (frigate / "config.yml").write_text(CUSTOM_FRIGATE)
+        docker = stub_path / "docker"
+        docker.write_text(
+            "#!/usr/bin/env bash\n"
+            'echo "docker $*" >> "$STUB_LOG"\n'
+            'if [[ "$*" == *--validate-config* ]]; then\n'
+            '    f=$(echo "$*" | sed -n "s/.*-v \\([^:]*\\):.*/\\1/p")\n'
+            '    ! grep -q "openvino" "$f"\n'
+            "    exit\n"
+            "fi\n"
+            "exit 0\n"
+        )
+        docker.chmod(0o755)
+        _, result = self.stack(stub_path, tmp_path, FRIGATE_DETECTOR="openvino-cpu")
+        assert (frigate / "config.yml").read_text() == CUSTOM_FRIGATE
+        assert (frigate / "config.yml.new").exists()
+        assert "Frigate rejects the updated settings" in result.stdout
+
+    def test_changed_settings_restart_frigate(self, stub_path, tmp_path):
+        frigate = tmp_path / "app" / "frigate"
+        frigate.mkdir(parents=True)
+        (frigate / "config.yml").write_text(CUSTOM_FRIGATE)
+        body = "create_app_stack\nsleep() { :; }\nstart_services"
+        env = {
+            "EDGE_SERVER_DIR": str(tmp_path / "app"),
+            "EDGE_STORAGE_DIR": str(tmp_path / "storage"),
+            "DRI_DEVICE": str(tmp_path / "no-gpu"),
+        }
+        result = run_sourced("deploy-edge-server.sh", body, stub_path, env)
+        assert result.returncode == 0, result.stdout + result.stderr
+        assert "docker compose restart frigate" in (stub_path / "log").read_text()
 
 
 # --------------------------------------------------------------------------

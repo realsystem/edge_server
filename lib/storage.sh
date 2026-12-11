@@ -133,8 +133,19 @@ configure_storage() {
     format_external_drive
 
     if [[ -z "$EXTERNAL_DRIVE_UUID" ]]; then
-        warn "No external drive UUID specified - skipping storage configuration"
-        warn "Video recording will use local storage at $STORAGE_MOUNT"
+        # Often the drive is already mounted there (an fstab entry from an earlier deploy or made
+        # by hand): then there is nothing to warn about, only to say where the recordings go.
+        local mounted
+        mounted=$(findmnt -rno SOURCE,SIZE,AVAIL "$STORAGE_MOUNT" 2> /dev/null | head -n 1) || mounted=""
+        if [[ -n "$mounted" ]]; then
+            local source size avail
+            IFS=" " read -r source size avail <<< "$mounted" # the script sets IFS to newline and tab
+            mkdir -p "$STORAGE_MOUNT/frigate/recordings" "$STORAGE_MOUNT/frigate/clips"
+            info "Recordings go to $STORAGE_MOUNT: $source is already mounted there ($avail free of $size); no drive UUID needed"
+            return 0
+        fi
+        warn "No external drive UUID specified and nothing is mounted at $STORAGE_MOUNT - skipping storage configuration"
+        warn "Video recording will use the system disk at $STORAGE_MOUNT"
         return 0
     fi
 

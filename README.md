@@ -269,10 +269,22 @@ reservation) so the IP keys stay valid. `--try-all-logins` restores trying every
 fallback line, at the risk of locking cameras.
 
 The deploy script then adds every new camera it finds, recording from the
-highest-resolution stream and detecting on the lowest. Cameras already in the
+highest-resolution stream and detecting on the lowest. Multicast discovery is
+blocked on many networks, so **every camera that has its own IP line in `.cam` is also
+asked directly**; the fallback line only helps multicast finds. Cameras already in the
 Frigate config (matched by IP) are left alone, and the config is backed up
 before any change. `.cam` is git-ignored; a root-only copy is kept at
 `/opt/edge-server/.cam`.
+
+The discovery output is written to the deploy log (`/var/log/edge-server-deploy.log`),
+passwords replaced by `***`. When a camera listed in `.cam` did not get added the deploy
+logs a `WARN` naming the addresses, repeats it at the top of the end-of-deploy summary
+and the bot's `/status` shows it under Frigate (`WARNING: camera discovery did not add ...`)
+and counts it as a problem, until a later deploy or `discover-cameras.sh` has added them.
+Passwords are written to `config.yml` exactly as typed (only `{` and `}` are doubled for
+Frigate's own `{FRIGATE_*}` substitution): Frigate URL-encodes them itself, so encoding a
+`#` as `%23` by hand makes the camera refuse the login, and repeated refused logins can lock
+the camera for a while.
 
 To look for cameras again later (e.g. after adding one):
 
@@ -579,27 +591,41 @@ eval "$(./secrets.sh export)"   # only needed with INSTALL_MQTT=true
 sudo -E ./deploy-edge-server.sh
 ```
 
-Your Frigate config (`frigate/config.yml`) and Home Assistant
-`configuration.yaml` are kept; the latest Frigate template is written next to
-it as `frigate/config.yml.new` so you can compare. To regenerate the Frigate
-config from the template instead, run with `FRIGATE_CONFIG_OVERWRITE=true`
-(the old file is saved as `config.yml.bak.<timestamp>`).
+Home Assistant's `configuration.yaml` is kept. Your Frigate config
+(`frigate/config.yml`) holds your cameras, zones and masks, so it is never regenerated
+on a redeploy (`FRIGATE_CONFIG_OVERWRITE=true` does that, saving the old file as
+`config.yml.bak.<timestamp>`). The latest template is written next to it as
+`frigate/config.yml.new` for comparison, and **a handful of settings the deploy owns are
+set in your file in place** (see below). `cameras:`, everything else and all comments stay
+as they are; one backup of the file as the run found it is saved as
+`config.yml.bak.<timestamp>`; and the result is checked with Frigate's own
+`--validate-config` first (a rejected change is left in `config.yml.new` and warned
+about). `FRIGATE_CONFIG_MERGE=false` turns this off.
 
-Hardware video decoding (Intel VA-API) is **off by default**, because it fails
-on some GPUs and camera streams. Frigate decodes in software, which always works.
-To try it, deploy with `ENABLE_HWACCEL=true` (needs `/dev/dri/renderD128`).
+**What Frigate does** is chosen with these settings. On a manual run the deploy asks for
+the detector, the objects and the recordings (Enter takes the default); a batch run
+(`--auto`, `BATCH_MODE=true`) takes the variable or the default. Everything is saved in
+`deploy.env`, and the fleet file takes `options.detector` and `options.hwaccel`.
 
-Object detection runs on the CPU by default (two threads). On a machine with an Intel GPU you
-can move it there with `FRIGATE_DETECTOR=openvino` (fleet file: `options: {detector: openvino}`;
-saved in `deploy.env` like the other settings). The deploy writes Frigate's OpenVINO detector
-(`device: GPU`) with the SSDLite MobileNet v2 model that ships inside the pinned Frigate image
-(`/openvino-model/`), so nothing needs downloading, and maps `/dev/dri/renderD128` into the
-container. It is independent of `ENABLE_HWACCEL`, which only controls video decoding. Without
-`/dev/dri/renderD128` the deploy warns and keeps the CPU detector. As always, an edited
-`frigate/config.yml` is kept and the new template goes to `config.yml.new`; use
-`FRIGATE_CONFIG_OVERWRITE=true` to regenerate it. CI checks the generated OpenVINO config with
-Frigate's own validation (no GPU needed); that the detector actually runs on the GPU is only
-visible on a real machine (Frigate's System page shows the detector and its inference speed).
+| Setting | Values (default first) | What it does |
+|---|---|---|
+| `ENABLE_HWACCEL` | `auto`, `true`, `false` | VA-API video decoding on the Intel GPU. `auto`: on when the GPU is an Intel one and `vainfo` (if installed) works, otherwise off. Off is written as `hwaccel_args: []`, because Frigate 0.18 would pick VA-API by itself otherwise (its container is privileged). The choice is logged. |
+| `FRIGATE_DETECTOR` | `auto`, `openvino-gpu`, `openvino-cpu`, `cpu` | `auto`: OpenVINO on an Intel GPU, else OpenVINO on an x86 CPU, else Frigate's CPU detector. `openvino` still means `openvino-gpu`. The OpenVINO models ship inside the Frigate image (`/openvino-model/`); the GPU is mapped into the container when it is needed. Without `/dev/dri/renderD128` the deploy warns and uses `cpu`. |
+| (always) | | `detect: enabled: true`. Frigate 0.18 detects nothing, and so records no alerts, unless this is set. |
+| `FRIGATE_OBJECTS` | `people`, `common`, `all`, or `person,dog,truck` | What is tracked. `common` = person, car, motorcycle, bicycle, bus, dog, cat, horse, cow, sheep, bird, bear. `all` = every real label of the model (discovery mode, many more alerts). Names are checked against the model's label map (read from the image); an unknown one is left out with a warning, because Frigate would refuse to start on it. Spell labels as the file does (it says `airplan`). |
+| `FRIGATE_RECORD_MODE`, `FRIGATE_RECORD_DAYS` | `motion` / `continuous`, `14` | Motion-only footage for N days, or 24/7 footage for N days. Frigate's default keeps continuous and motion recordings for 0 days, so only alert clips survive. |
+| `FRIGATE_ALERT_DAYS` | `10` | How long alerts and detections are kept. |
+
+24/7 recording is large: about 2.5 GB an hour for one 2560x1920 stream (four cameras fill
+430 GB in about a day and a half). The deploy prints the estimate for your cameras and disk
+when it asks, and warns when the days you chose will not fit; Frigate then deletes the
+oldest recordings first.
+
+Examples: `sudo FRIGATE_OBJECTS=common FRIGATE_RECORD_MODE=continuous FRIGATE_RECORD_DAYS=3 ./deploy-edge-server.sh`;
+`ENABLE_HWACCEL=false` when decoding on the GPU misbehaves with a camera stream.
+CI validates the generated configs (new, merged and with a camera) with Frigate's own
+validator, no GPU needed; that the detector really runs on the GPU is only visible on a real
+machine (Frigate's System page shows the detector and its inference speed).
 
 Container logs are rotated (10 MB x 3 files per container); Docker keeps them
 forever otherwise. Containers started before this setting have unbounded logs:
