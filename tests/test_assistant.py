@@ -54,14 +54,17 @@ def test_ask_answers_from_node_data(governed, telegram):
     b = with_models(governed, fake)
     ask(b, "how is the node?")
     texts = telegram.texts()
-    assert texts[-2].startswith("Thinking")
-    assert texts[-1].startswith("Load is low") and "home-gpu (qwen2.5:14b)" in texts[-1]
+    assert texts[-2].startswith("ℹ️ Ask [unnamed]\nThinking")
+    assert (
+        texts[-1].startswith("ℹ️ Ask [unnamed]\nLoad is low")
+        and "home-gpu (qwen2.5:14b)" in texts[-1]
+    )
     (call,) = fake.calls
     assert (
         call["privacy"] == "site"
         and call["requested_by"] == "agent:node-assistant@" + b.governance.cell
     )
-    assert call["task_class"] == "ask.node" and "Edge server" in call["messages"][0]["content"]
+    assert call["task_class"] == "ask.node" and "Status [" in call["messages"][0]["content"]
     assert "Question: how is the node?" in call["messages"][-1]["content"]
     assert "frigate" in call["messages"][-1]["content"]  # the services it may name
     assert audit_kinds(b)[-2:] == ["agent.started", "agent.finished"]

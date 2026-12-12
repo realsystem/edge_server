@@ -1,0 +1,2 @@
+⚠️ Low disk space [example-nvr] (reminder)
+Recordings disk is 92% full; Frigate will start deleting old recordings.

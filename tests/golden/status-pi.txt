@@ -1,0 +1,17 @@
+✅ Status [example-pi]
+All OK
+
+Host
+ CPU: 9%   Memory: 38%   Disk: 41%   Temp: 52 C   Uptime: 31 d
+
+Home Assistant
+ Core: ok   Integrations: all loaded
+
+Sensors
+ Receiver: up   Nodes: 5/5 reporting
+
+Power
+ Solar: 1.2 kW   Battery: 87%
+
+Peers
+ example-nvr: ok (seen 1 min ago)

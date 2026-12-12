@@ -226,7 +226,7 @@ class TestAuthorization:
     def test_id_works_for_anyone(self, telegram, frigate, host):
         b = make_bot(telegram, frigate, host)
         b.handle_update(message(EVE, "/id"))
-        assert telegram.texts() == [f"Your Telegram user id: {EVE}"]
+        assert telegram.texts() == [f"ℹ️ Your id [unnamed]\nYour Telegram user id: {EVE}"]
 
     @pytest.mark.parametrize("cmd", ["/status", "/diag", "/whatever", "/status@my_bot"])
     def test_strangers_get_no_answer(self, telegram, frigate, host, cmd):
@@ -275,13 +275,12 @@ class TestStatus:
         (payload,) = telegram.sent()
         assert payload["parse_mode"] == "HTML"
         text = payload["text"]
-        assert "Edge server: OK" in text
-        assert "up 1d 1h" in text and "load 0.50 / 0.40 / 0.30" in text
-        assert "memory 2.0 of 8.0 GB used" in text
-        assert "61 C (x86_pkg_temp)" in text and "AC power" in text
-        assert "Frigate 0.16.0, up 1d 1h" in text
-        assert "detector cpu1: 87.5 ms" in text
-        assert "front: 5 fps, detecting 1.2/s" in text
+        assert text.startswith("<pre>✅ Status [unnamed]\nAll OK\n\nHost\n")
+        assert "Uptime: 1 d" in text and "Memory: 25%" in text  # 2 of 8 GB
+        assert "Temp: 61 C" in text and "Source: AC power" in text
+        assert "Version: 0.16.0   Up: 1d 1h" in text
+        assert "Detector: ok (cpu1, 87.5 ms)" in text
+        assert "Online: 2/2" in text and "front: 5 fps, detecting 1.2/s" in text
 
     def test_cpu_percent_from_two_samples(self, telegram, frigate, host):
         def second_sample(_):
@@ -289,7 +288,7 @@ class TestStatus:
 
         b = make_bot(telegram, frigate, host)
         b.sleep = second_sample
-        assert "CPU 67%" in bot.build_status(b.cfg, b.sleep)  # 400 busy of 600
+        assert "CPU: 67%" in bot.build_status(b.cfg, b.sleep)  # 400 busy of 600
 
     def test_camera_without_video_is_a_problem(self, telegram, frigate, host):
         frigate.routes["/api/stats"] = (
@@ -297,7 +296,8 @@ class TestStatus:
             {**FRIGATE_STATS, "cameras": {"gate": {"camera_fps": 0.0}}},
         )
         text = bot.build_status(make_bot(telegram, frigate, host).cfg, lambda s: None)
-        assert "1 problem(s)" in text and "gate: no video" in text and "gate: NO VIDEO" in text
+        assert "1 needs attention" in text and " - Camera gate has no video" in text
+        assert "gate: NO VIDEO" in text and "Online: 0/1" in text
 
     def test_disabled_camera_is_not_a_problem(self, telegram, frigate, host):
         # e.g. the placeholder camera in the generated config: enabled: false, 0 fps
@@ -310,7 +310,7 @@ class TestStatus:
             {"cameras": {"front": {"enabled": True}, "placeholder": {"enabled": False}}},
         )
         text = bot.build_status(make_bot(telegram, frigate, host).cfg, lambda s: None)
-        assert "Edge server: OK" in text and "placeholder: disabled" in text
+        assert "All OK" in text and "placeholder: disabled" in text and "Online: 1/1" in text
         assert "NO VIDEO" not in text
 
     def test_discovery_warning_from_the_deploy_is_shown_and_counted(self, telegram, frigate, host):
@@ -324,7 +324,8 @@ class TestStatus:
         text = bot.build_status(b.cfg, lambda s: None)
         assert "no cameras configured" in text
         assert "WARNING: camera discovery did not add 10.0.0.4" in text
-        assert "problem(s)" in text and "cameras: camera discovery did not add 10.0.0.4" in text
+        assert "1 needs attention" in text
+        assert " - cameras: camera discovery did not add 10.0.0.4" in text
 
     def test_no_warning_file_means_no_extra_line(self, telegram, frigate, host):
         frigate.routes["/api/stats"] = (200, {"cameras": {}})
@@ -336,27 +337,18 @@ class TestStatus:
         frigate.routes["/api/stats"] = (200, {"cameras": {"gate": {"camera_fps": 0.0}}})
         del frigate.routes["/api/config"]  # 404: cannot tell, so assume it should be running
         text = bot.build_status(make_bot(telegram, frigate, host).cfg, lambda s: None)
-        assert "gate: no video" in text
+        assert " - Camera gate has no video" in text
 
-    def test_storage_usage_has_its_own_line(self, telegram, frigate, host):
+    def test_storage_section_names_the_drive(self, telegram, frigate, host):
         cfg = make_bot(telegram, frigate, host).cfg
-        text = bot.build_status(cfg, lambda s: None)
-        lines = [line.strip() for line in text.splitlines()]
-        storage = [line for line in lines if line.startswith("storage /mnt/storage:")]
-        assert len(storage) == 1
-        assert re.fullmatch(r"storage /mnt/storage: [\d.]+ of [\d.]+ GB used \(\d+%\)", storage[0])
-        recordings = [i for i, line in enumerate(lines) if line.startswith("recordings:")]
-        assert (
-            recordings and lines[recordings[0] + 1] == storage[0]
-        )  # right under the free-space line
+        lines = [line.strip() for line in bot.build_status(cfg, lambda s: None).splitlines()]
+        storage = lines[lines.index("Storage") + 1 :]
+        assert re.fullmatch(r"Recordings: [\d.]+ of [\d.]+ GB used   Free: \d+%", storage[0])
+        assert storage[1] == "Drive: /mnt/storage"
 
     def test_storage_label_comes_from_the_environment(self):
         cfg = bot.Config.from_env({"TELEGRAM_BOT_TOKEN": TOKEN, "STORAGE_LABEL": "/data/disk2"})
         assert cfg.storage_label == "/data/disk2"
-        assert (
-            bot.storage_usage_line("/data/disk2", Path("/nonexistent"))
-            == "storage /data/disk2: n/a"
-        )
         blank = bot.Config.from_env({"TELEGRAM_BOT_TOKEN": TOKEN, "STORAGE_LABEL": " "})
         assert blank.storage_label == "/mnt/storage"
 
@@ -375,8 +367,8 @@ class TestStatus:
         (host / "sys/class/power_supply/BAT0/status").write_text("Discharging\n")
         (host / "sys/class/thermal/thermal_zone0/temp").write_text("95000\n")
         text = bot.build_status(make_bot(telegram, frigate, host).cfg, lambda s: None)
-        assert "running on battery" in text and "very hot (95 C)" in text
-        assert "ON BATTERY, battery 100% discharging" in text
+        assert " - Running on battery" in text and " - Very hot (95 C, x86_pkg_temp)" in text
+        assert "Source: ON BATTERY   Battery: 100% discharging" in text
 
     def test_missing_host_files_do_not_crash(self, telegram, frigate, tmp_path):
         cfg = bot.Config(
@@ -388,7 +380,7 @@ class TestStatus:
             storage_path=tmp_path / "none",
         )
         text = bot.build_status(cfg, lambda s: None)
-        assert "Frigate 0.16.0" in text and "n/a" in text
+        assert "Version: 0.16.0" in text and "Recordings: n/a" in text
 
     def test_low_disk(self, telegram, frigate, host, monkeypatch):
         class Full:
@@ -396,7 +388,7 @@ class TestStatus:
 
         monkeypatch.setattr(bot.os, "statvfs", lambda p: Full())
         text = bot.build_status(make_bot(telegram, frigate, host).cfg, lambda s: None)
-        assert "recordings almost full" in text and "(2%)" in text
+        assert " - Recordings disk almost full" in text and "Free: 2%" in text
 
     def test_html_is_escaped(self, telegram, frigate, host):
         frigate.routes["/api/stats"] = (
@@ -566,8 +558,8 @@ class TestDiskAlerts:
 
         pct[0] = 10  # crosses the 15% level
         (alert,) = b.disk_alert_messages(now=1000)
-        assert "Low disk space" in alert and "10.0%" in alert and "alert level 15%" in alert
-        assert "reminder" not in alert and "oldest recordings" in alert
+        assert "⚠️ Low disk space [unnamed]" in alert and "is 90% full" in alert
+        assert "reminder" not in alert and "deleting old recordings" in alert
 
         assert b.disk_alert_messages(now=1300) == []  # no repeat every 5 minutes
         (reminder,) = b.disk_alert_messages(now=1000 + b.cfg.alert_repeat)
@@ -577,7 +569,7 @@ class TestDiskAlerts:
         assert b.disk_alert_messages(now=1000 + b.cfg.alert_repeat + 1) == []
         pct[0] = 25
         (ok,) = b.disk_alert_messages(now=1000 + b.cfg.alert_repeat + 2)
-        assert "recovered" in ok and "25%" in ok
+        assert ok.startswith("✅ Low disk space [unnamed]\nBack to normal.") and "Free: 25%" in ok
         assert b.disk_alert_messages(now=1000 + b.cfg.alert_repeat + 3) == []
 
     def test_alerts_again_after_recovery(self, telegram, frigate, host, monkeypatch):
@@ -585,7 +577,7 @@ class TestDiskAlerts:
         pct = fake_usage(monkeypatch, 5)
         assert len(b.disk_alert_messages(now=0)) == 1
         pct[0] = 60
-        assert "recovered" in b.disk_alert_messages(now=1)[0]
+        assert "Back to normal." in b.disk_alert_messages(now=1)[0]
         pct[0] = 5
         assert "Low disk space" in b.disk_alert_messages(now=2)[0]
 
@@ -605,7 +597,7 @@ class TestDiskAlerts:
         fake_usage(monkeypatch, 5)
         (alert,) = b.disk_alert_messages(now=0)
         assert alert.count("Low disk space") == 1
-        assert "recordings and system disk" in alert
+        assert "Recordings and system disk is 95% full" in alert
 
     def test_sent_to_every_authorized_user(self, telegram, frigate, host, monkeypatch):
         b = make_bot(telegram, frigate, host)
@@ -684,20 +676,22 @@ class TestTestAlertCommand:
         b.handle_update(message(ALICE, "/testalert"))
         first, second = telegram.sent()
         assert first["chat_id"] == second["chat_id"] == ALICE  # not sent to the other user
-        assert "TEST - this is not a real alert" in first["text"]
-        assert "Low disk space" in first["text"] and "5.0%" in first["text"]
+        assert first["text"].startswith("TEST - not a real alert\n⚠️ Low disk space [unnamed]\n")
+        assert "This is a test message." in first["text"] and "Disk: 95%" in first["text"]
         assert "Real state:" in second["text"] and "Alerts go to 2 user(s)" in second["text"]
 
     def test_custom_percent(self, telegram, frigate, host):
         b = make_bot(telegram, frigate, host)
         b.handle_update(message(ALICE, "/testalert 2.5"))
-        assert "2.5%" in telegram.texts()[0]
+        assert "Disk: 98%" in telegram.texts()[0]  # 2.5% free
 
     @pytest.mark.parametrize("arg", ["abc", "-1", "101"])
     def test_bad_argument(self, telegram, frigate, host, arg):
         b = make_bot(telegram, frigate, host)
         b.handle_update(message(ALICE, f"/testalert {arg}"))
-        assert telegram.texts() == ["Usage: /testalert [free percent between 0 and 100]"]
+        assert telegram.texts() == [
+            "ℹ️ Test alert [unnamed]\nUsage: /testalert [free percent between 0 and 100]"
+        ]
 
     def test_says_when_alerts_are_off(self, telegram, frigate, host):
         b = make_bot(telegram, frigate, host, alert_free_percent=0.0)
@@ -1066,7 +1060,7 @@ class TestWatchFrigate:
         # an hour later: a reminder
         assert "(reminder)" in watcher.watch_messages(T0 + 3600 + 600)[0]
         watcher.cfg.frigate_url = good_url
-        assert watcher.watch_messages(T0 + 8000) == ["✅ Frigate: back to normal."]
+        assert watcher.watch_messages(T0 + 8000) == ["✅ Frigate [unnamed]\nBack to normal."]
         assert watcher.watch_messages(T0 + 8300) == []
 
     def test_a_restart_blip_is_not_reported(self, watcher):
@@ -1082,7 +1076,9 @@ class TestWatchFrigate:
         assert first == []
         assert len(second) == 1 and "Camera front has no video" in second[0]
         frigate.routes["/api/stats"] = (200, stats_with())
-        assert watcher.watch_messages(T0 + 900) == ["✅ Camera front: back to normal."]
+        assert watcher.watch_messages(T0 + 900) == [
+            "✅ Camera offline [unnamed]\nBack to normal.\n\nCamera: front"
+        ]
 
     def test_disabled_cameras_are_ignored(self, watcher, frigate):
         frigate.routes["/api/stats"] = (200, stats_with(front_fps=0.0))
@@ -1109,7 +1105,9 @@ class TestWatchTemperature:
         self.set_temp(host, 82000)  # below the level but inside the 5 degree margin
         assert watcher.watch_messages(T0 + 900) == []
         self.set_temp(host, 70000)
-        assert watcher.watch_messages(T0 + 1200) == ["✅ CPU temperature: back to normal."]
+        assert watcher.watch_messages(T0 + 1200) == [
+            "✅ CPU temperature [unnamed]\nBack to normal."
+        ]
 
     def test_normal_temperature_is_quiet(self, watcher):
         assert run_checks(watcher, 3) == [[], [], []]  # fixture: 61 C
@@ -1157,7 +1155,7 @@ class TestWatchDiskHealth:
         assert watcher.watch_messages(T0 + 300) == []  # no repeat inside the reminder period
         write_disks(watcher, [GOOD_DISK])
         assert watcher.watch_messages(T0 + 600) == [
-            "✅ Disk sda (Samsung SSD 860): back to normal."
+            "✅ Disk sda (Samsung SSD 860) [unnamed]\nBack to normal."
         ]
 
     def test_smart_failure_and_bad_sectors(self, watcher):
@@ -1176,7 +1174,9 @@ class TestWatchDiskHealth:
         (message,) = watcher.watch_messages(T0)
         assert "has not been checked for" in message and "edge-smart" in message
         write_disks(watcher, [GOOD_DISK])
-        assert watcher.watch_messages(T0 + 300) == ["✅ Disk health monitor: back to normal."]
+        assert watcher.watch_messages(T0 + 300) == [
+            "✅ Disk health monitor [unnamed]\nBack to normal."
+        ]
 
     def test_monitor_error_is_reported(self, watcher):
         write_disks(watcher, [], error="smartctl is not installed or failed")
@@ -1260,21 +1260,26 @@ class TestCameraGrouping:
         results = run_checks(watcher, 2)
         assert results[0] == []
         (message,) = results[1]
-        assert message.startswith("⚠️ 2 cameras have no video: back, front.")
+        assert message.startswith(
+            "⚠️ Cameras offline [unnamed]\n2 cameras have no video: back, front."
+        )
         assert "switch" in message
 
     def test_one_camera_keeps_the_single_camera_wording(self, watcher, frigate):
         frigate.routes["/api/stats"] = (200, stats_with(front_fps=0.0))
         (message,) = run_checks(watcher, 2)[1]
-        assert message.startswith("⚠️ Camera front has no video")
+        assert message.startswith("⚠️ Camera offline [unnamed]\nCamera front has no video")
 
     def test_reminder_and_recovery_are_grouped_too(self, watcher, frigate):
         self.all_dark(frigate)
         run_checks(watcher, 2)
         (reminder,) = watcher.watch_messages(T0 + 4000)
-        assert "2 cameras have no video" in reminder and reminder.endswith("(reminder)")
+        assert "2 cameras have no video" in reminder
+        assert reminder.startswith("⚠️ Cameras offline [unnamed] (reminder)\n")
         frigate.routes["/api/stats"] = (200, stats_with())
-        assert watcher.watch_messages(T0 + 4060) == ["✅ Cameras back to normal: back, front."]
+        assert watcher.watch_messages(T0 + 4060) == [
+            "✅ Cameras offline [unnamed]\nBack to normal.\n\nCameras: back, front"
+        ]
 
     def test_a_second_camera_failing_later_is_reported_on_its_own(self, watcher, frigate):
         frigate.routes["/api/stats"] = (200, stats_with(front_fps=0.0))
@@ -1282,7 +1287,9 @@ class TestCameraGrouping:
         self.all_dark(frigate)
         later = [watcher.watch_messages(T0 + 600 + i * 60) for i in range(2)]
         (message,) = later[1]
-        assert message.startswith("⚠️ Camera back has no video")  # front is not repeated
+        assert message.startswith(
+            "⚠️ Camera offline [unnamed]\nCamera back has no video"
+        )  # not front
 
     def test_the_switched_off_cameras_scenario_with_default_timing(self, telegram, frigate, host):
         """Four cameras dark at once: one alert about two minutes after the first check."""
@@ -1412,7 +1419,7 @@ class TestRedeployResult:
         write_result(reboot, status="ok", **{"from": "a" * 40, "to": "b" * 40})
         assert reboot.deliver_redeploy_result() is True
         assert telegram.texts() == [
-            "✅ Redeployed: updated aaaaaaa → bbbbbbb. All containers are running."
+            "✅ Redeploy [unnamed]\nRedeployed: updated aaaaaaa → bbbbbbb. All containers are running."
         ]
         assert not req(reboot, "redeploy-notify").exists()
         assert not req(reboot, "redeploy-result").exists()
@@ -2003,8 +2010,8 @@ class TestHomeAssistantLines:
     def test_healthy(self, monkeypatch):
         lines, problems = self.lines(monkeypatch, (3, 3, 1.4), (200, 85.0, ""))
         assert lines == [
-            "home assistant 10.0.0.2 ping: 3/3 replies, avg 1 ms",
-            "home assistant 10.0.0.2:8123 HTTP 200 in 85 ms",
+            "Ping: 3/3 replies, avg 1 ms (10.0.0.2)",
+            "Web: HTTP 200 in 85 ms (10.0.0.2:8123)",
         ]
         assert problems == []
 
@@ -2015,8 +2022,8 @@ class TestHomeAssistantLines:
 
     def test_down(self, monkeypatch):
         lines, problems = self.lines(monkeypatch, (0, 3, 0.0), (None, 3000.0, "timed out"))
-        assert lines[0] == "home assistant 10.0.0.2 ping: no reply (0/3)"
-        assert lines[1] == "home assistant 10.0.0.2:8123 HTTP: timed out (3000 ms)"
+        assert lines[0] == "Ping: no reply (0/3) (10.0.0.2)"
+        assert lines[1] == "Web: timed out (3000 ms) (10.0.0.2:8123)"
         assert len(problems) == 2
 
     def test_packet_loss_is_a_problem(self, monkeypatch):
@@ -2047,13 +2054,14 @@ class TestHomeAssistantInStatus:
         monkeypatch.setattr(bot, "http_probe", lambda *a, **k: (200, 42.0, ""))
         cfg = make_bot(telegram, frigate, host, ha_host="10.0.0.2").cfg
         text = bot.build_status(cfg, lambda s: None)
-        ha = [line.strip() for line in text.splitlines() if "home assistant" in line.lower()]
-        assert ha == [
-            "home assistant 10.0.0.2 ping: 3/3 replies, avg 1 ms",
-            "home assistant 10.0.0.2:8123 HTTP 200 in 42 ms",
+        lines = [line.strip() for line in text.splitlines()]
+        section = lines[lines.index("Home Assistant") + 1 : lines.index("Home Assistant") + 3]
+        assert section == [
+            "Ping: 3/3 replies, avg 1 ms (10.0.0.2)",
+            "Web: HTTP 200 in 42 ms (10.0.0.2:8123)",
         ]
-        assert "Edge server: OK" in text
-        assert text.index("Host") < text.index(ha[0]) < text.index("Frigate")
+        assert "All OK" in text
+        assert text.index("Host") < text.index("Frigate") < text.index("Home Assistant")
 
     def test_an_unreachable_home_assistant_is_a_problem_on_top(
         self, telegram, frigate, host, monkeypatch
@@ -2062,8 +2070,8 @@ class TestHomeAssistantInStatus:
         monkeypatch.setattr(bot, "http_probe", lambda *a, **k: (None, 3000.0, "connection refused"))
         cfg = make_bot(telegram, frigate, host, ha_host="10.0.0.2", ha_port=8123).cfg
         text = bot.build_status(cfg, lambda s: None)
-        assert "2 problem(s)" in text
-        assert "Home Assistant 10.0.0.2 does not answer ping" in text
+        assert "2 need attention" in text
+        assert " - Home Assistant 10.0.0.2 does not answer ping" in text
         assert "connection refused" in text
 
     def test_config(self):
@@ -2086,8 +2094,8 @@ class TestFleetIdentity:
         named = bot.build_status(
             make_bot(telegram, frigate, host, node="site-a").cfg, lambda s: None
         )
-        assert plain.splitlines()[0].endswith("Edge server: OK")
-        assert named.splitlines()[0].endswith("Edge server (site-a): OK")
+        assert plain.splitlines()[0] == "✅ Status [unnamed]"
+        assert named.splitlines()[0] == "✅ Status [site-a]"
 
     def test_node_name_comes_from_the_environment(self):
         env = {"TELEGRAM_BOT_TOKEN": TOKEN}
@@ -2191,7 +2199,7 @@ class TestFleetCommand:
         b.setup_control()
         assert b.control is None and "fleet control plane is off" in caplog.text
         b.handle_update(message(ALICE, "/status"))
-        assert "Edge server" in telegram.texts()[-1]
+        assert telegram.texts()[-1].startswith("<pre>✅ Status [")
 
     def test_a_missing_crypto_library_does_the_same(
         self, telegram, frigate, host, fleet_files, monkeypatch, caplog
@@ -2214,8 +2222,9 @@ class TestNodeWithoutFrigate:
     def test_status_has_no_frigate_line_and_no_problem(self, telegram, host):
         b = make_bot(telegram, None, host)
         b.cfg.frigate_url = ""
-        assert bot.frigate_status(b.cfg) == ([], [])
-        assert "Frigate" not in bot.build_status(b.cfg, b.sleep)
+        assert bot.frigate_status(b.cfg) == ([], [], [])
+        text = bot.build_status(b.cfg, b.sleep)
+        assert "Frigate" not in text and "Storage" not in text and "Cameras" not in text
 
     def test_the_watcher_and_start_time_do_nothing(self, telegram, host):
         b = make_bot(telegram, None, host)

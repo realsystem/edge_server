@@ -52,7 +52,6 @@ from __future__ import annotations
 import base64
 import hashlib
 import hmac
-import html
 import http.client
 import json
 import logging
@@ -75,10 +74,12 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
 
+sys.path.insert(0, str(Path(__file__).resolve().parent))  # messages.py, farm.py, ... sit here
+import messages as layout  # noqa: E402 - needs the line above
+
 log = logging.getLogger("edge-bot")
 
 TOKEN_RE = re.compile(r"^\d{5,}:[A-Za-z0-9_-]{20,}$")
-TELEGRAM_TEXT_LIMIT = 3500  # the API allows 4096; leave room for <pre> markup
 COMMANDS = [
     {"command": "status", "description": "Quick health check"},
     {"command": "diag", "description": "Full diagnostics report (file)"},
@@ -566,16 +567,6 @@ def power_state(sys_root: Path) -> tuple[str, bool]:
     return ", ".join([head, *batteries]), on_battery
 
 
-def disk_line(label: str, path: Path) -> tuple[str, bool]:
-    try:
-        st = os.statvfs(path)
-    except OSError:
-        return f"{label}: n/a", False
-    total, free = st.f_blocks * st.f_frsize, st.f_bavail * st.f_frsize
-    pct_free = 100 * free / total if total else 0
-    return f"{label}: {gib(free)} of {gib(total)} GB free ({pct_free:.0f}%)", pct_free < 10
-
-
 HOST_RE = re.compile(r"^[A-Za-z0-9]([A-Za-z0-9.-]{0,251}[A-Za-z0-9])?$")
 
 
@@ -667,42 +658,29 @@ def home_assistant_lines(cfg: Config) -> tuple[list[str], list[str]]:
         code, ms, error = http_job.result()
 
     problems: list[str] = []
-    label = f"home assistant {host}"
     if ping_error:
-        ping_line = f"{label} ping: {ping_error}"
+        ping_line = f"Ping: {ping_error} ({host})"
         problems.append(f"Home Assistant {host}: {ping_error}")
     elif ping is None:
-        ping_line = f"{label} ping: n/a (this container may not send ICMP)"
+        ping_line = f"Ping: n/a (this container may not send ICMP) ({host})"
     else:
         replies, sent, avg = ping
         if replies:
-            ping_line = f"{label} ping: {replies}/{sent} replies, avg {avg:.0f} ms"
+            ping_line = f"Ping: {replies}/{sent} replies, avg {avg:.0f} ms ({host})"
             if replies < sent:
                 problems.append(f"Home Assistant {host}: lost {sent - replies} of {sent} pings")
         else:
-            ping_line = f"{label} ping: no reply (0/{sent})"
+            ping_line = f"Ping: no reply (0/{sent}) ({host})"
             problems.append(f"Home Assistant {host} does not answer ping")
 
     if code is None:
-        http_line = f"{label}:{port} HTTP: {error or 'no answer'} ({ms:.0f} ms)"
+        http_line = f"Web: {error or 'no answer'} ({ms:.0f} ms) ({host}:{port})"
         problems.append(f"Home Assistant web interface ({host}:{port}): {error or 'no answer'}")
     else:
-        http_line = f"{label}:{port} HTTP {code} in {ms:.0f} ms"
+        http_line = f"Web: HTTP {code} in {ms:.0f} ms ({host}:{port})"
         if code >= 500:
             problems.append(f"Home Assistant web interface answers HTTP {code}")
     return [ping_line, http_line], problems
-
-
-def storage_usage_line(label: str, path: Path) -> str:
-    """How full the storage disk is, as used space (disk_line reports free space)."""
-    try:
-        st = os.statvfs(path)
-    except OSError:
-        return f"storage {label}: n/a"
-    total = st.f_blocks * st.f_frsize
-    used = (st.f_blocks - st.f_bfree) * st.f_frsize
-    pct = 100 * used / total if total else 0
-    return f"storage {label}: {gib(used)} of {gib(total)} GB used ({pct:.0f}%)"
 
 
 RECOVERY_MARGIN = 3.0  # percentage points above the alert level before "recovered"
@@ -744,18 +722,33 @@ def format_disk_alert(
     threshold: float,
     reminder: bool = False,
     test: bool = False,
+    node: str | None = None,
 ) -> str:
-    pct = 100 * free / total if total else 0
-    head = "⚠️ Low disk space" + (" (reminder)" if reminder else "")
-    lines = [
-        *(["TEST - this is not a real alert", ""] if test else []),
-        head,
-        f"{label}: {gib(free)} of {gib(total)} GB free ({pct:.1f}%), alert level {threshold:g}%.",
-        "Frigate starts deleting the oldest recordings when about an hour of space is "
-        "left, whatever the retention settings.",
-        "Shorten the recording retention, lower the cameras' bitrate, or add storage.",
-    ]
-    return "\n".join(lines)
+    pct_used = 100 - (100 * free / total if total else 0)
+    name = label if label.endswith("disk") else f"{label} disk"
+    summary = (
+        f"{name[:1].upper()}{name[1:]} is {pct_used:.0f}% full; "
+        "Frigate will start deleting old recordings."
+    )
+    if test:
+        return layout.render(
+            "attention",
+            node,
+            "Low disk space",
+            "This is a test message.",
+            [layout.pairs(("Disk", f"{pct_used:.0f}%"), ("Free", f"{free / 2**30:.0f} GB"))],
+            test=True,
+        )
+    if reminder:
+        return layout.render("attention", node, "Low disk space", summary, reminder=True)
+    return layout.render(
+        "attention",
+        node,
+        "Low disk space",
+        summary,
+        [layout.pairs(("Disk", f"{pct_used:.0f}%"), ("Free", f"{free / 2**30:.0f} GB"))],
+        "Free space or add storage.",
+    )
 
 
 def http_get(url: str, timeout: float = 5) -> bytes:
@@ -843,123 +836,189 @@ def disabled_cameras(cfg: Config) -> set[str]:
     }
 
 
-def frigate_status(cfg: Config) -> tuple[list[str], list[str]]:
-    """Lines about Frigate and a list of problems. FRIGATE_URL empty = this node has no Frigate."""
+def frigate_status(cfg: Config) -> tuple[list[str], list[str], list[str]]:
+    """(Frigate lines, camera lines, problems). FRIGATE_URL empty = this node has no Frigate."""
     if not cfg.frigate_url:
-        return [], []
+        return [], [], []
     try:
         version = http_get(f"{cfg.frigate_url}/api/version").decode().strip()
         stats = json.loads(http_get(f"{cfg.frigate_url}/api/stats"))
     except (OSError, ValueError, urllib.error.URLError) as e:
         reason = getattr(e, "reason", e)
-        return [f"Frigate: NOT REACHABLE ({reason})"], ["Frigate is not reachable"]
+        return [f"Status: NOT REACHABLE ({reason})"], [], ["Frigate is not reachable"]
 
     problems: list[str] = []
     uptime = (stats.get("service") or {}).get("uptime")
-    lines = [f"Frigate {version}" + (f", up {human_duration(uptime)}" if uptime else "")]
+    frigate = [
+        layout.pairs(("Version", version), *([("Up", human_duration(uptime))] if uptime else []))
+    ]
     for name, d in (stats.get("detectors") or {}).items():
         speed = d.get("inference_speed")
-        lines.append(
-            f"  detector {name}: {speed} ms" if speed is not None else f"  detector {name}"
+        frigate.append(
+            f"Detector: ok ({name}, {speed} ms)" if speed is not None else f"Detector: ok ({name})"
         )
     disabled = disabled_cameras(cfg)
+    cameras: list[str] = []
+    online = enabled = 0
     for name, c in sorted((stats.get("cameras") or {}).items()):
         if name in disabled:
-            lines.append(f"  {name}: disabled")
+            cameras.append(f"{name}: disabled")
             continue
+        enabled += 1
         fps = float(c.get("camera_fps") or 0)
         detect = float(c.get("detection_fps") or 0)
         skipped = float(c.get("skipped_fps") or 0)
         if fps < 0.5:
-            lines.append(f"  {name}: NO VIDEO")
-            problems.append(f"{name}: no video")
+            cameras.append(f"{name}: NO VIDEO")
+            problems.append(f"Camera {name} has no video")
             continue
+        online += 1
         extra = f", {skipped:.1f} skipped/s" if skipped >= 0.5 else ""
-        lines.append(f"  {name}: {fps:.0f} fps, detecting {detect:.1f}/s{extra}")
+        cameras.append(f"{name}: {fps:.0f} fps, detecting {detect:.1f}/s{extra}")
         if skipped >= 0.5:
-            problems.append(f"{name}: detector too slow, dropping frames")
+            problems.append(f"Camera {name}: detector too slow, dropping frames")
     if not stats.get("cameras"):
-        lines.append("  no cameras configured")
+        cameras.append("no cameras configured")
+    else:
+        cameras.insert(0, f"Online: {online}/{enabled}")
     # The deploy leaves a note when .cam lists cameras that discovery could not add
     # (cameras.warning in the status directory); say it here instead of just "no cameras"
     warning = (read_text(cfg.status_dir / "cameras.warning") or "").strip()
     if warning:
-        lines.append(f"  WARNING: {warning[:300]}")
+        cameras.append(f"WARNING: {warning[:300]}")
         problems.append("cameras: " + warning.split(":", 1)[0][:120])
-    return lines, problems
+    return frigate, cameras, problems
 
 
-def build_status(cfg: Config, sleep: Callable[[float], None] = time.sleep) -> str:
+def uptime_text(seconds: float) -> str:
+    seconds = int(seconds)
+    if seconds >= 86400:
+        return f"{seconds // 86400} d"
+    if seconds >= 3600:
+        return f"{seconds // 3600} h"
+    return f"{seconds // 60} min"
+
+
+def power_lines(power: str) -> list[str]:
+    """'AC power, battery 100% full' -> one line of Key: value pairs."""
+    items: list[tuple[str, str]] = []
+    for part in power.split(", "):
+        if part.startswith("battery "):
+            items.append(("Battery", part[len("battery ") :]))
+        elif part != "power n/a":
+            items.append(("Source", part))
+    return [layout.pairs(*items)] if items else []
+
+
+def build_status(
+    cfg: Config,
+    sleep: Callable[[float], None] = time.sleep,
+    peers: list[str] | None = None,
+) -> str:
+    """/status in the layout of telegram-messages.md: Host, then the sections of what this node
+    has (Frigate, Cameras, Storage; Home Assistant, Sensors, Power), then Peers."""
     problems: list[str] = []
-    host: list[str] = []
+    host: list[tuple[str, str]] = []
 
-    uptime = (read_text(cfg.proc / "uptime") or "0").split()[0]
+    uptime_raw = read_text(cfg.proc / "uptime")
+    mem = meminfo(cfg.proc)
     cores = os.cpu_count() or 1
     load = (read_text(cfg.proc / "loadavg") or "0 0 0").split()[:3]
     first = cpu_times(cfg.proc)
     sleep(1.0)
     second = cpu_times(cfg.proc)
-    busy = ""
     if first and second and second[1] > first[1]:
-        busy = f", CPU {100 * (second[0] - first[0]) / (second[1] - first[1]):.0f}%"
-    host.append(
-        f"up {human_duration(float(uptime))}, load {' / '.join(load)} ({cores} cores){busy}"
-    )
+        busy = 100 * (second[0] - first[0]) / (second[1] - first[1])
+        host.append(("CPU", f"{busy:.0f}%"))
     try:
         if float(load[1]) / cores > 1.5:
-            problems.append(f"high load ({load[1]} on {cores} cores)")
+            problems.append(f"High load ({load[1]} on {cores} cores)")
     except ValueError:
         pass
 
-    mem = meminfo(cfg.proc)
     if mem.get("MemTotal"):
         used = mem["MemTotal"] - mem.get("MemAvailable", 0)
-        swap_used = mem.get("SwapTotal", 0) - mem.get("SwapFree", 0)
-        host.append(
-            f"memory {gib(used)} of {gib(mem['MemTotal'])} GB used, swap {gib(swap_used)} GB used"
-        )
+        host.append(("Memory", f"{100 * used / mem['MemTotal']:.0f}%"))
         if mem.get("MemAvailable", 1) / mem["MemTotal"] < 0.05:
-            problems.append("memory almost full")
+            problems.append("Memory almost full")
+
+    system = disk_usage(system_path(cfg))
+    if system and system[0]:
+        free_pct = 100 * system[1] / system[0]
+        host.append(("Disk", f"{100 - free_pct:.0f}%"))
+        if free_pct < 10:
+            problems.append("System disk almost full")
 
     temps = temperatures(cfg.sys)
     power, on_battery = power_state(cfg.sys)
     if temps:
         name, hottest = max(temps, key=lambda t: t[1])
-        host.append(f"temperature {hottest:.0f} C ({name}), {power}")
+        host.append(("Temp", f"{hottest:.0f} C"))
         if hottest >= 90:
-            problems.append(f"very hot ({hottest:.0f} C)")
-    else:
-        host.append(power)
+            problems.append(f"Very hot ({hottest:.0f} C, {name})")
     if on_battery:
-        problems.append("running on battery")
+        problems.append("Running on battery")
+    if uptime_raw:
+        host.append(("Uptime", uptime_text(float(uptime_raw.split()[0]))))
 
-    for label, path in (("recordings", cfg.storage_path), ("system disk", system_path(cfg))):
-        line, low = disk_line(label, path)
-        host.append(line)
-        if low:
-            problems.append(f"{label} almost full")
-        if label == "recordings":
-            host.append(storage_usage_line(cfg.storage_label, path))
+    sections: list[tuple[str, list[str]]] = []
+    frigate, cameras, frigate_problems = frigate_status(cfg)
+    problems += frigate_problems
+    sections += [("Frigate", frigate), ("Cameras", cameras)]
+
+    recordings = disk_usage(cfg.storage_path) if cfg.frigate_url else None  # a Frigate node
+    storage: list[str] = []
+    if recordings and recordings[0]:
+        total, free = recordings
+        free_pct = 100 * free / total
+        storage.append(
+            layout.pairs(
+                ("Recordings", f"{gib(total - free)} of {gib(total)} GB used"),
+                ("Free", f"{free_pct:.0f}%"),
+            )
+        )
+        if free_pct < 10:
+            problems.append("Recordings disk almost full")
+    elif cfg.frigate_url:
+        storage.append("Recordings: n/a")
+    if cfg.frigate_url and cfg.storage_label:
+        storage.append(f"Drive: {cfg.storage_label}")
+    sections.append(("Storage", storage))
 
     if cfg.ha_host:
         ha_lines, ha_problems = home_assistant_lines(cfg)
-        host += ha_lines
+        sections.append(("Home Assistant", ha_lines))
         problems += ha_problems
-
+    if cfg.farm_status is not None:
+        sections.append(("Sensors", farm_status_lines(cfg)))
+    sections.append(("Power", power_lines(power)))
     if cfg.processor_url:
         processor, processor_problems = processor_lines(cfg)
-        host += processor
+        sections.append(("Job processor", processor))
         problems += processor_problems
 
-    frigate, frigate_problems = frigate_status(cfg)
-    problems += frigate_problems
+    if not host and not any(lines for _, lines in sections):
+        return layout.status(cfg.node, [], [], cannot="the host figures cannot be read")
+    return layout.status(
+        cfg.node,
+        problems,
+        [layout.pairs(*host)] if host else [],
+        sections,
+        peers or [],
+    )
 
-    head = "OK" if not problems else f"{len(problems)} problem(s)"
-    who = f" ({cfg.node})" if cfg.node else ""
-    out = [f"{'✅' if not problems else '⚠️'} Edge server{who}: {head}"]
-    out += [f"  - {p}" for p in problems]
-    out += ["", "Host", *[f"  {line}" for line in host], "", *frigate]
-    return "\n".join(out)
+
+def farm_status_lines(cfg: Config) -> list[str]:
+    """What /status says about the Field Station cell: only whether it is reporting."""
+    try:
+        import farm  # next to this file; standard library only
+
+        doc = farm.load(cfg.farm_status) if cfg.farm_status is not None else None
+    except Exception:  # noqa: BLE001 - /status never fails because of a side feature
+        return ["Station: unreadable"]
+    if doc is None:
+        return ["Station: no status"]
+    return [farm.station_line(doc, time.time(), cfg.farm_stale)]
 
 
 # ---------------------------------------------------------------------------
@@ -983,52 +1042,74 @@ class Incident:
     last_alert: float = 0.0
 
 
-def no_video_message(names: list[str], reminder: bool = False) -> str:
+def no_video_message(names: list[str], reminder: bool = False, node: str | None = None) -> str:
     """One message for all cameras that went dark together (power cut, switch down)."""
-    tail = " (reminder)" if reminder else ""
     if len(names) == 1:
-        return (
-            f"⚠️ Camera {names[0]} has no video (offline, unplugged or wrong login?). "
-            f"Nothing is being recorded from it.{tail}"
+        return layout.render(
+            "attention",
+            node,
+            "Camera offline",
+            f"Camera {names[0]} has no video (offline, unplugged or wrong login?). "
+            "Nothing is being recorded from it.",
+            reminder=reminder,
         )
-    return (
-        f"⚠️ {len(names)} cameras have no video: {', '.join(names)}. Offline, unplugged, "
-        f"a network switch down, or wrong logins? Nothing is being recorded from them.{tail}"
+    return layout.render(
+        "attention",
+        node,
+        "Cameras offline",
+        f"{len(names)} cameras have no video: {', '.join(names)}. Offline, unplugged, "
+        "a network switch down, or wrong logins? Nothing is being recorded from them.",
+        reminder=reminder,
     )
 
 
-def format_redeploy_result(data: dict) -> str:
+def format_redeploy_result(data: dict, node: str | None = None) -> str:
     """The outcome written by deploy-edge-server.sh --auto."""
     status = data.get("status")
     old, new = str(data.get("from") or "?")[:7], str(data.get("to") or "?")[:7]
     detail = str(data.get("detail") or "").strip()
     tag = str(data.get("tag") or "").strip()
     release = f"release {tag} ({new})" if tag else new
+    why = detail or "unknown reason"
+
+    def out(kind: str, summary: str, next_step: str | None = None) -> str:
+        return layout.render(kind, node, "Redeploy", summary, next_step=next_step)
+
     if data.get("platform") == "haos":  # the add-on's update through the Supervisor
         if status == "ok":
             if old == new:
-                return f"✅ Already on the newest release ({tag or new}); nothing to update."
-            return f"✅ Updated this add-on: {old} → {release}. It restarted and is running."
+                return out(
+                    "ok", f"Already on the newest release ({tag or new}); nothing to update."
+                )
+            return out(
+                "ok", f"Updated this add-on: {old} → {release}. It restarted and is running."
+            )
         if status == "refused":
-            return f"Update not started: {detail or 'unknown reason'}."
-        return (
-            f"❌ Update failed ({detail or 'unknown reason'}). Check this add-on's log and the "
-            "Supervisor in Home Assistant; the node may still be on the old version."
+            return out("info", f"Update not started: {why}.")
+        return out(
+            "failed",
+            f"Update failed ({why}).",
+            "Check this add-on's log and the Supervisor in Home Assistant; the node may still "
+            "be on the old version.",
         )
     if status == "ok":
         if old == new:
-            return f"✅ Redeployed. Already on the latest version ({release}); settings re-applied."
-        return f"✅ Redeployed: updated {old} → {release}. All containers are running."
+            return out(
+                "ok", f"Redeployed. Already on the latest version ({release}); settings re-applied."
+            )
+        return out("ok", f"Redeployed: updated {old} → {release}. All containers are running.")
     if status == "rolled_back":
-        return (
-            f"⚠️ The update to {release} failed ({detail or 'unknown reason'}). Rolled back to "
-            f"{old}; the stack is running on the old version."
+        return out(
+            "attention",
+            f"The update to {release} failed ({why}). Rolled back to {old}; the stack is "
+            "running on the old version.",
         )
     if status == "refused":
-        return f"Redeploy not started: {detail or 'unknown reason'}."
-    return (
-        f"❌ Redeploy failed ({detail or 'unknown reason'}) and the rollback did not work either. "
-        "The server may be half-updated; see /var/log/edge-server-deploy.log."
+        return out("info", f"Redeploy not started: {why}.")
+    return out(
+        "failed",
+        f"Redeploy failed ({why}) and the rollback did not work either.",
+        "The server may be half-updated; see /var/log/edge-server-deploy.log.",
     )
 
 
@@ -1049,18 +1130,28 @@ def compose_services(cfg: Config) -> list[str]:
     return names
 
 
-def format_restart_result(data: dict) -> str:
+def format_restart_result(data: dict, node: str | None = None) -> str:
     """The outcome written by service-request.py restart."""
     service = str(data.get("service") or "the service")
     detail = str(data.get("detail") or "").strip()
     status = data.get("status")
     if status == "ok":
-        return f"✅ Restarted {service}; it is running again." + (f" ({detail})" if detail else "")
+        return layout.render(
+            "ok",
+            node,
+            "Restart",
+            f"Restarted {service}; it is running again." + (f" ({detail})" if detail else ""),
+        )
     if status == "refused":
-        return f"Restart not done: {detail or 'refused by the server'}."
-    return (
-        f"❌ Restarting {service} failed: {detail or 'unknown reason'}. "
-        f"See /logs {service if data.get('service') else '<service>'}."
+        return layout.render(
+            "info", node, "Restart", f"Restart not done: {detail or 'refused by the server'}."
+        )
+    return layout.render(
+        "failed",
+        node,
+        "Restart",
+        f"Restarting {service} failed: {detail or 'unknown reason'}.",
+        next_step=f"See /logs {service if data.get('service') else '<service>'}.",
     )
 
 
@@ -1110,43 +1201,57 @@ class Bot:
     # -- sending ----------------------------------------------------------
 
     def reply(self, chat_id: int, text: str, pre: bool = False) -> None:
-        chunks: list[str] = []
-        current = ""
-        for line in text.splitlines(keepends=True):
-            if len(current) + len(line) > TELEGRAM_TEXT_LIMIT:
-                chunks.append(current)
-                current = ""
-            current += line[:TELEGRAM_TEXT_LIMIT]
-        chunks.append(current)
-        for chunk in (c for c in chunks if c.strip()):
+        """Send finished text. The only place that splits long text and escapes for Telegram."""
+        for chunk in layout.split(text):
             payload: dict = {"chat_id": chat_id, "text": chunk}
             if pre:
-                payload = {
-                    "chat_id": chat_id,
-                    "text": f"<pre>{html.escape(chunk, quote=False)}</pre>",
-                    "parse_mode": "HTML",
-                }
+                payload = {"chat_id": chat_id, "text": layout.pre(chunk), "parse_mode": "HTML"}
             try:
                 self.api.call("sendMessage", payload)
             except TelegramError as e:
                 log.warning("could not send message: %s", e)
 
+    def say(
+        self,
+        chat_id: int,
+        kind: str,
+        title: str,
+        text: str,
+        next_step: str | None = None,
+        pre: bool = False,
+    ) -> None:
+        """A reply in the shared layout. The first line of `text` is the summary, the rest
+        (a list, a log) goes below it as details."""
+        summary, _, rest = text.partition("\n")
+        details = [rest.strip("\n")] if rest.strip() else []
+        self.reply(
+            chat_id, layout.render(kind, self.cfg.node, title, summary, details, next_step), pre
+        )
+
     # -- commands ---------------------------------------------------------
 
     def cmd_status(self, chat_id: int) -> None:
-        self.reply(chat_id, build_status(self.cfg, self.sleep), pre=True)
+        peers = self.control.peer_lines() if self.control else []
+        self.reply(chat_id, build_status(self.cfg, self.sleep, peers), pre=True)
 
     def cmd_diag(self, chat_id: int) -> None:
         if not self._diag_lock.acquire(blocking=False):
-            self.reply(chat_id, "A diagnostics run is already in progress.")
+            self.say(chat_id, "info", "Diagnostics", "A diagnostics run is already in progress.")
             return
         try:
             wait = self.cfg.diag_cooldown - (time.monotonic() - self._diag_last)
             if self._diag_last and wait > 0:
-                self.reply(chat_id, f"Please wait {wait:.0f} s before asking again.")
+                self.say(
+                    chat_id,
+                    "attention",
+                    "Diagnostics",
+                    f"Please wait {wait:.0f} s before asking again.",
+                )
                 return
             seconds = self.cfg.diag_samples * self.cfg.diag_interval + 10
-            self.reply(chat_id, f"Collecting diagnostics, about {seconds} s...")
+            self.say(
+                chat_id, "info", "Diagnostics", f"Collecting diagnostics, about {seconds} s..."
+            )
             self._send_report(chat_id)
         finally:
             self._diag_last = time.monotonic()
@@ -1159,7 +1264,9 @@ class Bot:
             if not 0 <= percent <= 100:
                 raise ValueError
         except ValueError:
-            self.reply(chat_id, "Usage: /testalert [free percent between 0 and 100]")
+            self.say(
+                chat_id, "info", "Test alert", "Usage: /testalert [free percent between 0 and 100]"
+            )
             return
         disks = watched_disks(self.cfg)
         label, path = disks[0] if disks else ("recordings", self.cfg.storage_path)
@@ -1168,7 +1275,9 @@ class Bot:
         threshold = self.cfg.alert_free_percent or 15.0
         self.reply(
             chat_id,
-            format_disk_alert(label, int(total * percent / 100), total, threshold, test=True),
+            format_disk_alert(
+                label, int(total * percent / 100), total, threshold, test=True, node=self.cfg.node
+            ),
         )
         lines = ["Real state:"]
         for name, disk_path in disks:
@@ -1185,7 +1294,7 @@ class Bot:
             )
         else:
             lines.append("Disk alerts are turned off (ALERT_DISK_FREE_PERCENT=0).")
-        self.reply(chat_id, "\n".join(lines))
+        self.say(chat_id, "info", "Test alert", "\n".join(lines))
 
     # -- disk alerts ------------------------------------------------------
 
@@ -1207,14 +1316,20 @@ class Bot:
             if pct < threshold:
                 if not state.low or now - state.last_alert >= self.cfg.alert_repeat:
                     messages.append(
-                        format_disk_alert(label, free, total, threshold, reminder=state.low)
+                        format_disk_alert(
+                            label, free, total, threshold, reminder=state.low, node=self.cfg.node
+                        )
                     )
                     state.last_alert = now
                 state.low = True
             elif state.low and pct >= threshold + RECOVERY_MARGIN:
                 state.low = False
                 messages.append(
-                    f"✅ Disk space recovered: {label} {gib(free)} of {gib(total)} GB free ({pct:.0f}%)."
+                    layout.recovery(
+                        self.cfg.node,
+                        "Low disk space",
+                        [layout.pairs(("Disk", label), ("Free", f"{pct:.0f}%"))],
+                    )
                 )
         return messages
 
@@ -1262,9 +1377,11 @@ class Bot:
     ) -> str | None:
         event = self.step(key, label, problem, now, confirm)
         if event == "recovered":
-            return f"✅ {label}: back to normal."
-        if event:
-            return f"⚠️ {problem}" + (" (reminder)" if event == "reminder" else "")
+            return layout.recovery(self.cfg.node, label)
+        if event and problem:
+            return layout.render(
+                "attention", self.cfg.node, label, problem, reminder=event == "reminder"
+            )
         return None
 
     def watch_frigate(self, now: float) -> list[str]:
@@ -1282,7 +1399,7 @@ class Bot:
                 now,
             )
             return [message] if message else []
-        messages = [self.judge("frigate", "Frigate", None, now)]
+        alerts = [self.judge("frigate", "Frigate", None, now)]
         disabled = disabled_cameras(cfg)
         events: dict[str, list[str]] = {"alert": [], "reminder": [], "recovered": []}
         for name, camera in sorted((stats.get("cameras") or {}).items()):
@@ -1292,15 +1409,21 @@ class Bot:
                 events[event].append(name)
         for event in ("alert", "reminder"):
             if events[event]:
-                messages.append(no_video_message(events[event], reminder=event == "reminder"))
+                alerts.append(
+                    no_video_message(
+                        events[event], reminder=event == "reminder", node=self.cfg.node
+                    )
+                )
         if events["recovered"]:
             names = events["recovered"]
-            messages.append(
-                f"✅ Camera {names[0]}: back to normal."
-                if len(names) == 1
-                else f"✅ Cameras back to normal: {', '.join(names)}."
+            alerts.append(
+                layout.recovery(
+                    self.cfg.node,
+                    "Camera offline" if len(names) == 1 else "Cameras offline",
+                    [layout.pairs(("Camera" if len(names) == 1 else "Cameras", ", ".join(names)))],
+                )
             )
-        return [m for m in messages if m]
+        return [m for m in alerts if m]
 
     def watch_processor(self, now: float) -> list[str]:
         stats, error = processor_stats(self.cfg)
@@ -1490,7 +1613,7 @@ class Bot:
                     "node.audit": lambda: (
                         self.governance.audit_text(15) if self.governance else "audit log off"
                     ),
-                    "frigate.cameras": lambda: "\n".join(frigate_status(cfg)[0]),
+                    "frigate.cameras": lambda: "\n".join(sum(frigate_status(cfg)[:2], [])),
                 },
                 services=lambda: [s for s in compose_services(cfg) if s not in HIDDEN_FROM_RESTART],
                 governance=self.governance,
@@ -1507,26 +1630,38 @@ class Bot:
 
     def cmd_ask(self, chat_id: int, args: list[str]) -> None:
         if self.assistant is None:
-            self.reply(
-                chat_id, "/ask is off: no model is configured (INSTALL_PROCESSOR or MODELS_CONFIG)."
+            self.say(
+                chat_id,
+                "info",
+                "Ask",
+                "/ask is off: no model is configured (INSTALL_PROCESSOR or MODELS_CONFIG).",
             )
             return
         question = " ".join(args).strip()
         if not question:
-            self.reply(chat_id, "Send /ask <question>, e.g. /ask why are detections slow?")
+            self.say(
+                chat_id, "info", "Ask", "Send /ask <question>, e.g. /ask why are detections slow?"
+            )
             return
-        self.reply(chat_id, "Thinking (the model runs on the GPU machine; up to a few minutes)...")
+        self.say(
+            chat_id,
+            "info",
+            "Ask",
+            "Thinking (the model runs on the GPU machine; up to a few minutes)...",
+        )
         try:
             answer = self.assistant.ask(question[:1000])
         except Exception as e:  # noqa: BLE001 - always answer
             log.exception("/ask failed")
             answer = f"The assistant failed: {e}"
-        self.reply(chat_id, answer)
+        self.say(chat_id, "info", "Ask", answer)
 
     def cmd_farm(self, chat_id: int) -> None:
         if self.cfg.farm_status is None:
-            self.reply(
+            self.say(
                 chat_id,
+                "info",
+                "Field Station",
                 "/farm is off: this node has no Field Station cell (FARM_STATUS_URL or FARM_STATUS_FILE).",
             )
             return
@@ -1537,17 +1672,19 @@ class Bot:
         except Exception as e:  # noqa: BLE001 - always answer
             log.exception("/farm failed")
             text = f"/farm failed: {e}"
-        self.reply(chat_id, text, pre=True)
+        self.say(chat_id, "info", "Field Station", text, pre=True)
 
     def cmd_fleet(self, chat_id: int) -> None:
         if not self.control:
-            self.reply(
+            self.say(
                 chat_id,
+                "info",
+                "Fleet",
                 "This node is not part of a fleet: no fleet file with two or more nodes was "
                 "deployed here (README: Fleet file).",
             )
             return
-        self.reply(chat_id, self.control.fleet_text(), pre=True)
+        self.say(chat_id, "info", "Fleet", self.control.fleet_text(), pre=True)
 
     def setup_governance(self) -> None:
         """Route /restart, /reboot and /redeploy through the policy decision point and the
@@ -1623,14 +1760,19 @@ class Bot:
             )
         except Exception as e:  # noqa: BLE001
             log.exception("governed %s failed", kind)
-            self.reply(chat_id, f"Could not request the {kind}: {e}")
+            self.say(chat_id, "failed", kind.capitalize(), f"Could not request the {kind}: {e}")
             return False
         if rec["status"] == "rejected":
             err = rec.get("error", {})
-            self.reply(chat_id, f"Not done: {err.get('code')}: {err.get('message')}")
+            self.say(
+                chat_id,
+                "failed",
+                kind.capitalize(),
+                f"Not done: {err.get('code')}: {err.get('message')}",
+            )
             return False
         if rec["status"] == "failed":
-            self.reply(chat_id, f"A {kind} is already pending.")
+            self.say(chat_id, "info", kind.capitalize(), f"A {kind} is already pending.")
             return False
         self._governed[kind] = rec["action_id"]
         return True
@@ -1658,7 +1800,13 @@ class Bot:
         for v in results:
             log.info("verification %s: %s", v["action_id"], v["result"])
             if v["result"] != "confirmed":
-                self.broadcast([self.governance.verification_text(v)])
+                self.broadcast([self.verification_message(v)])
+
+    def verification_message(self, v: dict) -> str:
+        kind = {"contradicted": "failed"}.get(v["result"], "attention")
+        return layout.render(
+            kind, self.cfg.node, "Action check", self.governance.verification_text(v)
+        )
 
     def verify_loop(self) -> None:
         while not self.stop.wait(VERIFY_INTERVAL):
@@ -1683,8 +1831,10 @@ class Bot:
 
     def _governance_on(self, chat_id: int) -> bool:
         if self.governance is None:
-            self.reply(
+            self.say(
                 chat_id,
+                "info",
+                "Approvals",
                 "Approvals and controls are off on this node (needs /reboot set up and autonomy-core).",
             )
             return False
@@ -1692,14 +1842,19 @@ class Bot:
 
     def cmd_pending(self, chat_id: int) -> None:
         if self._governance_on(chat_id):
-            self.reply(chat_id, self.governance.pending_text())
+            self.say(chat_id, "info", "Approvals", self.governance.pending_text())
 
     def cmd_approve(self, chat_id: int, user_id: int, message: dict, args: list[str]) -> None:
         """/approve <id> <code>: the owner approves a waiting action (IT-12)."""
         if not self._governance_on(chat_id):
             return
         if len(args) < 2:
-            self.reply(chat_id, "Send /approve <id> <code>. /pending lists what is waiting.")
+            self.say(
+                chat_id,
+                "info",
+                "Approval",
+                "Send /approve <id> <code>. /pending lists what is waiting.",
+            )
             return
         if self._totp_gate(chat_id, user_id, message, args[1:], "approve", lambda: None) is None:
             return
@@ -1710,26 +1865,32 @@ class Bot:
                 private_chat=(message.get("chat") or {}).get("type") == "private",
             )
         except Exception as e:  # noqa: BLE001 - Reject explains itself
-            self.reply(chat_id, f"Not approved: {e}")
+            self.say(chat_id, "failed", "Approval", f"Not approved: {e}")
             return
         if rec["status"] == "rejected":
             err = rec.get("error", {})
-            self.reply(
+            self.say(
                 chat_id,
+                "failed",
+                "Approval",
                 f"Approved, but the gateway refused it: {err.get('code')}: {err.get('message')}",
             )
         else:
-            self.reply(chat_id, f"Approved; the action is {rec['status']}.")
+            self.say(chat_id, "ok", "Approval", f"Approved; the action is {rec['status']}.")
 
     def cmd_deny(self, chat_id: int, user_id: int, args: list[str]) -> None:
         if not self._governance_on(chat_id):
             return
         if not args:
-            self.reply(chat_id, "Send /deny <id>. /pending lists what is waiting.")
+            self.say(
+                chat_id, "info", "Approval", "Send /deny <id>. /pending lists what is waiting."
+            )
         elif self.governance.deny(args[0], user_id):
-            self.reply(chat_id, f"Denied {args[0]}; it will not run.")
+            self.say(chat_id, "ok", "Approval", f"Denied {args[0]}; it will not run.")
         else:
-            self.reply(chat_id, f"{args[0]} is not waiting (answered or expired).")
+            self.say(
+                chat_id, "info", "Approval", f"{args[0]} is not waiting (answered or expired)."
+            )
 
     def cmd_suspend(self, chat_id: int, user_id: int, args: list[str], kind: str) -> None:
         """/suspend <scope> [reason] and /hold [reason]: stop automatic actions at once. No code:
@@ -1737,8 +1898,11 @@ class Bot:
         if not self._governance_on(chat_id):
             return
         if kind == "suspend" and not args:
-            self.reply(
-                chat_id, "Send /suspend <all | cell | component id> [reason], or /hold [reason]."
+            self.say(
+                chat_id,
+                "info",
+                "Suspend",
+                "Send /suspend <all | cell | component id> [reason], or /hold [reason].",
             )
             return
         scope = "all" if kind == "hold" else args[0]
@@ -1748,10 +1912,12 @@ class Bot:
         try:
             o = self.governance.order(kind, scope, reason, user_id)
         except Exception as e:  # noqa: BLE001
-            self.reply(chat_id, f"Not done: {e}")
+            self.say(chat_id, "failed", "Suspend", f"Not done: {e}")
             return
-        self.reply(
+        self.say(
             chat_id,
+            "info",
+            "Suspend",
             f"{o['kind'].capitalize()} {o['scope']}: automatic actions are refused until /resume. "
             "Owner commands still work.",
         )
@@ -1766,16 +1932,18 @@ class Bot:
         if self._totp_gate(chat_id, user_id, message, args[-1:], "resume", lambda: None) is None:
             return
         self.governance.order("resume", scope, "resumed by the owner", user_id)
-        self.reply(chat_id, f"Resumed {scope}.")
+        self.say(chat_id, "ok", "Resume", f"Resumed {scope}.")
 
     def cmd_audit(self, chat_id: int) -> None:
         if self.governance is None:
-            self.reply(
+            self.say(
                 chat_id,
+                "info",
+                "Audit log",
                 "The audit log is off on this node (needs /reboot set up and autonomy-core).",
             )
             return
-        self.reply(chat_id, self.governance.audit_text(), pre=True)
+        self.say(chat_id, "info", "Audit log", self.governance.audit_text(), pre=True)
 
     def setup_control(self) -> None:
         """Start the control plane if the host described a fleet. Never stops the bot."""
@@ -1843,36 +2011,57 @@ class Bot:
         /redeploy, so a code used for one cannot be used for the other."""
         cfg = self.cfg
         if not cfg.totp_secret or not cfg.requests_dir.is_dir():
-            self.reply(
+            self.say(
                 chat_id,
+                "info",
+                command.capitalize(),
                 f"/{command} is not set up. Run 'python3 telegram-bot/bot.py --totp-setup' on "
                 "the server, put REBOOT_TOTP_SECRET in .telegram and redeploy.",
             )
             return None
         if (message.get("chat") or {}).get("type") != "private":
-            self.reply(chat_id, f"Use /{command} in a private chat with the bot, not in a group.")
+            self.say(
+                chat_id,
+                "info",
+                command.capitalize(),
+                f"Use /{command} in a private chat with the bot, not in a group.",
+            )
             return None
         if not args:
-            self.reply(
+            self.say(
                 chat_id,
+                "info",
+                command.capitalize(),
                 f"Send /{command} followed by the 6-digit code from your authenticator app.",
             )
             return None
         now = self.clock()
         if now < self._locked_until.get(user_id, 0.0):
             wait = int(self._locked_until[user_id] - now) // 60 + 1
-            self.reply(chat_id, f"Too many wrong codes. Try again in about {wait} min.")
+            self.say(
+                chat_id,
+                "attention",
+                command.capitalize(),
+                f"Too many wrong codes. Try again in about {wait} min.",
+            )
             return None
         if now - float(message.get("date") or 0) > TOTP_FILE_AGE:
-            self.reply(chat_id, f"That message is too old. Send /{command} with a fresh code.")
+            self.say(
+                chat_id,
+                "attention",
+                command.capitalize(),
+                f"That message is too old. Send /{command} with a fresh code.",
+            )
             return None
         code = args[0]
         if not re.fullmatch(r"\d{6}", code):
-            self.reply(chat_id, f"The code is 6 digits: /{command} 123456")
+            self.say(
+                chat_id, "info", command.capitalize(), f"The code is 6 digits: /{command} 123456"
+            )
             return None
         refusal = precheck()
         if refusal:
-            self.reply(chat_id, refusal)
+            self.say(chat_id, "info", command.capitalize(), refusal)
             return None
 
         step = verify_totp(cfg.totp_secret, code, now, self._load_last_step())
@@ -1884,11 +2073,18 @@ class Bot:
                 log.warning(
                     "%s: user %s locked out after %d wrong codes", command, user_id, failures
                 )
-                self.reply(chat_id, "Wrong code. Locked for 15 minutes.")
+                self.say(
+                    chat_id, "failed", command.capitalize(), "Wrong code. Locked for 15 minutes."
+                )
             else:
                 self._failures[user_id] = failures
                 log.warning("%s: wrong code from user %s (%d)", command, user_id, failures)
-                self.reply(chat_id, f"Wrong code ({failures}/{REBOOT_MAX_FAILURES}).")
+                self.say(
+                    chat_id,
+                    "failed",
+                    command.capitalize(),
+                    f"Wrong code ({failures}/{REBOOT_MAX_FAILURES}).",
+                )
             return None
         self._failures.pop(user_id, None)
 
@@ -1896,7 +2092,12 @@ class Bot:
             self._save_last_step(step)  # before acting: this is what stops a replay
         except OSError as e:
             log.error("%s refused: cannot store the used code: %s", command, e)
-            self.reply(chat_id, "Not proceeding: cannot write the requests folder.")
+            self.say(
+                chat_id,
+                "failed",
+                command.capitalize(),
+                "Not proceeding: cannot write the requests folder.",
+            )
             return None
         try:
             self.api.call(
@@ -1966,11 +2167,21 @@ class Bot:
             action, service = guard.check(request)
         except Reject as why:
             self._tell_owners(
-                f"Refused a request from {peer.name}: {peercmd.describe(request)} ({why.reason})."
+                layout.render(
+                    "attention",
+                    self.cfg.node,
+                    "Peer request",
+                    f"Refused a request from {peer.name}: {peercmd.describe(request)} ({why.reason}).",
+                )
             )
             raise
         self._tell_owners(
-            f"{peer.name} asked to {peercmd.describe(request)}, with your code. Doing it."
+            layout.render(
+                "info",
+                self.cfg.node,
+                "Peer request",
+                f"{peer.name} asked to {peercmd.describe(request)}, with your code. Doing it.",
+            )
         )
         if action == "reboot_host":
             self._peer_reboot(peer.name)
@@ -2033,38 +2244,56 @@ class Bot:
         plane = self.control
         usage = "Usage: /remote <node> restart <service> <code>  or  /remote <node> reboot <code>"
         if plane is None:
-            self.reply(chat_id, "This node is not in a fleet.")
+            self.say(chat_id, "info", "Remote", "This node is not in a fleet.")
             return
         if (message.get("chat") or {}).get("type") != "private":
-            self.reply(chat_id, "Use /remote in a private chat with the bot, not in a group.")
+            self.say(
+                chat_id,
+                "info",
+                "Remote",
+                "Use /remote in a private chat with the bot, not in a group.",
+            )
             return
         if len(args) < 3 or args[1] not in ("restart", "reboot"):
-            self.reply(chat_id, usage)
+            self.say(chat_id, "info", "Remote", usage)
             return
         node, action = args[0].lower(), args[1]
         peer = plane.peers.get(node)
         if peer is None:
-            self.reply(
-                chat_id, f"Unknown node '{node}'. Nodes: {', '.join(sorted(plane.peers)) or 'none'}"
+            self.say(
+                chat_id,
+                "failed",
+                "Remote",
+                f"Unknown node '{node}'. Nodes: {', '.join(sorted(plane.peers)) or 'none'}",
             )
             return
         if action == "restart" and len(args) != 4:
-            self.reply(chat_id, usage)
+            self.say(chat_id, "info", "Remote", usage)
             return
         if action == "reboot" and len(args) != 3:
-            self.reply(chat_id, usage)
+            self.say(chat_id, "info", "Remote", usage)
             return
         code = args[-1]
         service = args[2].lower() if action == "restart" else None
         if not re.fullmatch(r"\d{6}", code):
-            self.reply(chat_id, f"The code is 6 digits. {usage}")
+            self.say(chat_id, "info", "Remote", f"The code is 6 digits. {usage}")
             return
         now = self.clock()
         if now - float(message.get("date") or 0) > TOTP_FILE_AGE:
-            self.reply(chat_id, "That message is too old. Send it again with a fresh code.")
+            self.say(
+                chat_id,
+                "attention",
+                "Remote",
+                "That message is too old. Send it again with a fresh code.",
+            )
             return
         if now - self._remote_last.get(user_id, 0.0) < 10:
-            self.reply(chat_id, "One moment: wait a few seconds between /remote commands.")
+            self.say(
+                chat_id,
+                "attention",
+                "Remote",
+                "One moment: wait a few seconds between /remote commands.",
+            )
             return
         self._remote_last[user_id] = now
         request = core_peer.make_request(
@@ -2092,14 +2321,21 @@ class Bot:
         )
         what = "reboot" if action == "reboot" else f"restart of {service}"
         if path is None:
-            self.reply(
+            self.say(
                 chat_id,
+                "failed",
+                "Remote",
                 f"Not delivered: {node} did not accept the {what}. It may be unreachable, the "
                 f"code may be wrong or used, or the request is outside what {node} allows. "
                 f"{node}'s own bot tells its owner what it refused.",
             )
         else:
-            self.reply(chat_id, f"Sent to {node} ({path}). {node}'s bot will report the result.")
+            self.say(
+                chat_id,
+                "ok",
+                "Remote",
+                f"Sent to {node} ({path}). {node}'s bot will report the result.",
+            )
 
     def _create_request(self, name: str) -> None:
         fd = os.open(self.cfg.requests_dir / name, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
@@ -2130,21 +2366,27 @@ class Bot:
                 if not self._govern(chat_id, user_id, message, "host.reboot", "host", "reboot"):
                     marker.unlink(missing_ok=True)
                     return
-                self.reply(
-                    chat_id, "Code accepted. Rebooting now; I will message you when I am back."
+                self.say(
+                    chat_id,
+                    "ok",
+                    "Reboot",
+                    "Code accepted. Rebooting now; I will message you when I am back.",
                 )
             else:
-                self.reply(
-                    chat_id, "Code accepted. Rebooting now; I will message you when I am back."
+                self.say(
+                    chat_id,
+                    "ok",
+                    "Reboot",
+                    "Code accepted. Rebooting now; I will message you when I am back.",
                 )
                 self._create_request("reboot")
         except FileExistsError:
-            self.reply(chat_id, "A reboot is already pending.")
+            self.say(chat_id, "info", "Reboot", "A reboot is already pending.")
             return
         except OSError as e:
             log.error("reboot request failed: %s", e)
             marker.unlink(missing_ok=True)
-            self.reply(chat_id, f"Could not request the reboot: {e}")
+            self.say(chat_id, "failed", "Reboot", f"Could not request the reboot: {e}")
             return
         log.warning("reboot requested by user id %s", user_id)
         timer = threading.Timer(cfg.reboot_wait, self._reboot_not_done, args=(chat_id,))
@@ -2191,16 +2433,18 @@ class Bot:
             else:
                 self._create_request("redeploy")
         except FileExistsError:
-            self.reply(chat_id, "A redeploy is already in progress.")
+            self.say(chat_id, "info", "Redeploy", "A redeploy is already in progress.")
             return
         except OSError as e:
             log.error("redeploy request failed: %s", e)
             marker.unlink(missing_ok=True)
-            self.reply(chat_id, f"Could not request the redeploy: {e}")
+            self.say(chat_id, "failed", "Redeploy", f"Could not request the redeploy: {e}")
             return
         log.warning("redeploy requested by user id %s", user_id)
-        self.reply(
+        self.say(
             chat_id,
+            "ok",
+            "Redeploy",
             "Code accepted. Deploying the newest release tag and redeploying; this can take several "
             "minutes (images, checks, restart). It rolls back by itself if the new version does not "
             "come up. I will message you with the outcome.",
@@ -2216,8 +2460,10 @@ class Bot:
     def _host_jobs_available(self, chat_id: int, command: str) -> bool:
         if self.cfg.totp_secret and self.cfg.requests_dir.is_dir():
             return True
-        self.reply(
+        self.say(
             chat_id,
+            "info",
+            command.capitalize(),
             f"/{command} is not set up. It uses the same host helper as /reboot: run 'python3 "
             "telegram-bot/bot.py --totp-setup' on the server, put REBOOT_TOTP_SECRET in .telegram "
             "and redeploy.",
@@ -2267,14 +2513,21 @@ class Bot:
                     return
                 if i >= start_polls and request.exists():
                     request.unlink(missing_ok=True)
-                    self.reply(
+                    self.say(
                         chat_id,
+                        "failed",
+                        kind.capitalize(),
                         f"The host did not pick up the {kind} request. On the server check: "
                         f"systemctl status edge-{kind}.path edge-{kind}.service",
                     )
                     return
                 self.sleep(cfg.job_poll)
-            self.reply(chat_id, f"No answer to /{kind} after {human_duration(max_wait)}.")
+            self.say(
+                chat_id,
+                "failed",
+                kind.capitalize(),
+                f"No answer to /{kind} after {human_duration(max_wait)}.",
+            )
         finally:
             with self._jobs_lock:
                 self._active_jobs.discard(kind)
@@ -2300,10 +2553,14 @@ class Bot:
         if cfg.totp_secret and (len(args) < 2 or service not in services):
             known = ", ".join(services) or "none found"
             if service and len(args) >= 2:
-                self.reply(chat_id, f"Unknown service '{service}'. Services: {known}")
+                self.say(
+                    chat_id, "failed", "Restart", f"Unknown service '{service}'. Services: {known}"
+                )
             else:
-                self.reply(
+                self.say(
                     chat_id,
+                    "info",
+                    "Restart",
                     f"Send /restart <service> <code>, with the 6-digit code from your "
                     f"authenticator app. Services: {known}",
                 )
@@ -2327,15 +2584,18 @@ class Bot:
                 ):
                     return
             elif not self._submit_job("restart", {"service": service}):
-                self.reply(chat_id, "A restart is already in progress.")
+                self.say(chat_id, "info", "Restart", "A restart is already in progress.")
                 return
         except OSError as e:
             log.error("restart request failed: %s", e)
-            self.reply(chat_id, f"Could not request the restart: {e}")
+            self.say(chat_id, "failed", "Restart", f"Could not request the restart: {e}")
             return
         log.warning("restart of %s requested by user id %s", service, user_id)
-        self.reply(
-            chat_id, f"Code accepted. Restarting {service}; I will message you when it is up."
+        self.say(
+            chat_id,
+            "ok",
+            "Restart",
+            f"Code accepted. Restarting {service}; I will message you when it is up.",
         )
         self._start_job_watch("restart", chat_id, cfg.restart_max_wait, self._deliver_restart)
 
@@ -2344,7 +2604,7 @@ class Bot:
         if data is None:
             return False
         self._governed_done("restart", data.get("status") == "ok", str(data.get("detail") or ""))
-        self.reply(chat_id, format_restart_result(data))
+        self.reply(chat_id, format_restart_result(data, self.cfg.node))
         return True
 
     def cmd_logs(self, chat_id: int, args: list[str]) -> None:
@@ -2360,25 +2620,27 @@ class Bot:
             except ValueError:
                 lines = 0
         if service not in services or not 1 <= lines <= 1000:
-            self.reply(
+            self.say(
                 chat_id,
+                "info",
+                "Logs",
                 f"Usage: /logs <service> [lines 1-1000]. Services: {', '.join(services) or 'none found'}",
             )
             return
         wait = cfg.logs_cooldown - (self.clock() - self._logs_last)
         if self._logs_last and wait > 0:
-            self.reply(chat_id, f"Please wait {wait:.0f} s before asking again.")
+            self.say(chat_id, "attention", "Logs", f"Please wait {wait:.0f} s before asking again.")
             return
         if self._job_busy("logs"):
-            self.reply(chat_id, "Logs are already being fetched.")
+            self.say(chat_id, "info", "Logs", "Logs are already being fetched.")
             return
         try:
             if not self._submit_job("logs", {"service": service, "lines": lines}):
-                self.reply(chat_id, "Logs are already being fetched.")
+                self.say(chat_id, "info", "Logs", "Logs are already being fetched.")
                 return
         except OSError as e:
             log.error("logs request failed: %s", e)
-            self.reply(chat_id, f"Could not request the logs: {e}")
+            self.say(chat_id, "failed", "Logs", f"Could not request the logs: {e}")
             return
         self._logs_last = self.clock()
         self._start_job_watch("logs", chat_id, cfg.logs_max_wait, self._deliver_logs)
@@ -2391,7 +2653,12 @@ class Bot:
         output = self.cfg.requests_dir / "logs-output.txt"
         if data.get("status") != "ok":
             output.unlink(missing_ok=True)
-            self.reply(chat_id, f"Logs not available: {data.get('detail') or 'unknown reason'}.")
+            self.say(
+                chat_id,
+                "failed",
+                "Logs",
+                f"Logs not available: {data.get('detail') or 'unknown reason'}.",
+            )
             return True
         try:
             text = output.read_bytes().decode(errors="replace")
@@ -2399,9 +2666,15 @@ class Bot:
             text = ""
         output.unlink(missing_ok=True)
         if not text.strip():
-            self.reply(chat_id, f"{service}: no log lines.")
+            self.say(chat_id, "info", "Logs", f"{service}: no log lines.")
         elif len(text) <= LOGS_INLINE_LIMIT:
-            self.reply(chat_id, f"{service} (last {data.get('lines')} lines)\n{text}", pre=True)
+            self.say(
+                chat_id,
+                "info",
+                "Logs",
+                f"{service} (last {data.get('lines')} lines)\n{text}",
+                pre=True,
+            )
         else:
             name = time.strftime(f"{service}-logs-%Y%m%d-%H%M%S.txt")
             try:
@@ -2413,7 +2686,7 @@ class Bot:
                 )
             except TelegramError as e:
                 log.error("could not send logs: %s", e)
-                self.reply(chat_id, "Could not upload the logs to Telegram.")
+                self.say(chat_id, "failed", "Logs", "Could not upload the logs to Telegram.")
         return True
 
     def _start_redeploy_watch(self, chat_id: int | None) -> None:
@@ -2433,16 +2706,27 @@ class Bot:
                 (cfg.requests_dir / "redeploy-notify").unlink(missing_ok=True)
                 self._tell(
                     chat_id,
-                    "The redeploy did not start. On the server check: "
-                    "systemctl status edge-redeploy.path edge-redeploy.service",
+                    layout.render(
+                        "failed",
+                        self.cfg.node,
+                        "Redeploy",
+                        "The redeploy did not start.",
+                        next_step="On the server check: "
+                        "systemctl status edge-redeploy.path edge-redeploy.service",
+                    ),
                 )
                 return
             self.sleep(cfg.redeploy_poll)
         (cfg.requests_dir / "redeploy-notify").unlink(missing_ok=True)
         self._tell(
             chat_id,
-            "No redeploy result after "
-            f"{human_duration(cfg.redeploy_max_wait)}. Check /var/log/edge-server-deploy.log.",
+            layout.render(
+                "failed",
+                self.cfg.node,
+                "Redeploy",
+                f"No redeploy result after {human_duration(cfg.redeploy_max_wait)}.",
+                next_step="Check /var/log/edge-server-deploy.log.",
+            ),
         )
 
     def _tell(self, chat_id: int | None, text: str) -> None:
@@ -2477,7 +2761,7 @@ class Bot:
         if data.get("at") and age > REDEPLOY_RESULT_MAX_AGE:
             return True  # a leftover from long ago
         self._governed_done("redeploy", data.get("status") == "ok", str(data.get("detail") or ""))
-        self._tell(chat_id, format_redeploy_result(data))
+        self._tell(chat_id, format_redeploy_result(data, self.cfg.node))
         return True
 
     def resume_redeploy(self) -> None:
@@ -2499,8 +2783,10 @@ class Bot:
         self._governed_done("reboot", False, "the host did not reboot")
         for name in ("reboot", "reboot-notify"):
             (self.cfg.requests_dir / name).unlink(missing_ok=True)
-        self.reply(
+        self.say(
             chat_id,
+            "failed",
+            "Reboot",
             "The server did not reboot. On it, check: systemctl status edge-reboot.path "
             "edge-reboot.service (it also refuses within 10 minutes of boot).",
         )
@@ -2519,9 +2805,19 @@ class Bot:
         up = self.uptime()
         self._governed_done("reboot", up is not None and up < age)
         if up is not None and up < age:
-            text = f"Back online after reboot (uptime {human_duration(up)})."
+            text = layout.render(
+                "ok",
+                self.cfg.node,
+                "Reboot",
+                f"Back online after reboot (uptime {human_duration(up)}).",
+            )
         else:
-            text = "The bot restarted but the server did not reboot."
+            text = layout.render(
+                "attention",
+                self.cfg.node,
+                "Reboot",
+                "The bot restarted but the server did not reboot.",
+            )
         for _ in range(6):  # the network may still be coming up
             try:
                 self.api.call("sendMessage", {"chat_id": chat_id, "text": text})
@@ -2554,7 +2850,12 @@ class Bot:
                 data = out.read_bytes()
             except (OSError, subprocess.TimeoutExpired) as e:
                 log.error("diagnostics failed: %s", e)
-                self.reply(chat_id, "Diagnostics failed (see the bot's docker logs).")
+                self.say(
+                    chat_id,
+                    "failed",
+                    "Diagnostics",
+                    "Diagnostics failed (see the bot's docker logs).",
+                )
                 return
         if result.returncode != 0:
             log.warning(
@@ -2570,7 +2871,7 @@ class Bot:
             )
         except TelegramError as e:
             log.error("could not send report: %s", e)
-            self.reply(chat_id, "Could not upload the report to Telegram.")
+            self.say(chat_id, "failed", "Diagnostics", "Could not upload the report to Telegram.")
 
     # -- dispatch ---------------------------------------------------------
 
@@ -2590,7 +2891,7 @@ class Bot:
         args = text.split()[1:]
 
         if command == "/id":
-            self.reply(chat_id, f"Your Telegram user id: {user_id}")
+            self.say(chat_id, "info", "Your id", f"Your Telegram user id: {user_id}")
             return
         if user_id not in self.cfg.allowed:
             # No answer at all (not even /start or /help): the id and the command name are
@@ -2638,7 +2939,7 @@ class Bot:
         elif command == "/remote":
             self.cmd_remote(chat_id, user_id, message, args)
         else:
-            self.reply(chat_id, self.help_text())
+            self.say(chat_id, "info", "Help", self.help_text())
 
     def handle_update(self, update: dict) -> None:
         try:

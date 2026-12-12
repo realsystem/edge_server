@@ -113,6 +113,17 @@ def farm_text(
     return "\n".join(lines)
 
 
+def station_line(doc: dict[str, Any], now: float, stale_after: float = STALE_AFTER_S) -> str:
+    """One /status line about the cell: reporting or not, and how many readings it has."""
+    age = now - float(doc.get("updated_at", 0) or 0)
+    count = len(doc.get("entities") or {})
+    if age > stale_after:
+        return f"Station: not reporting for {ago(age)}"
+    if not doc.get("connected"):
+        return f"Station: running, cannot reach Home Assistant   Readings: {count}"
+    return f"Station: connected   Readings: {count}"
+
+
 # -- alerts ---------------------------------------------------------------------------------------
 
 

@@ -1,0 +1,17 @@
+⚠️ Status [example-nvr]
+1 needs attention
+
+Attention:
+ - Camera driveway has no video
+
+Host
+ CPU: 18%   Memory: 52%   Disk: 63%   Temp: 49 C   Uptime: 12 d
+
+Frigate
+ Detector: ok
+
+Cameras
+ Online: 5/6
+
+Peers
+ example-pi: ok (seen 1 min ago)

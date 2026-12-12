@@ -877,6 +877,24 @@ class ControlPlane:
                 lines.append(text)
         return "\n".join(lines)
 
+    def peer_lines(self) -> list[str]:
+        """The Peers section of /status: '<label>: ok (seen 2 min ago)' or what is wrong."""
+        now = self.clock()
+        lines = []
+        for peer in sorted(self.peers.values(), key=lambda p: p.name):
+            label = peer.name.lower()
+            last = max(peer.last_seen, peer.last_ack)
+            if peer.key is None:
+                state = "its messages are refused (no public_key in the fleet file)"
+            elif not last:
+                state = "never heard from"
+            elif now - last > self.heartbeat_interval * 3:
+                state = f"not heard from for {human_age(now - last)}"
+            else:
+                state = f"ok (seen {human_age(now - last)} ago)"
+            lines.append(f"{label}: {state}")
+        return lines
+
     @staticmethod
     def _paths(peer: Peer, now: float) -> str:
         parts = []

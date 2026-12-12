@@ -93,7 +93,9 @@ def test_helper_said_ok_but_frigate_never_restarted(governed, frigate, telegram)
     assert audit_kinds(governed)[-2:] == ["action.verified", "incident.opened"]
     assert "no undo declared" in records(governed, "incident.opened")[0]["summary"]
     warning = telegram.texts()[-1]
-    assert warning.startswith("Warning: host.restart_service frigate was reported done")
+    assert warning.startswith(
+        "❌ Action check [unnamed]\nWarning: host.restart_service frigate was reported done"
+    )
     governed.verify_actions()  # settled once
     assert audit_kinds(governed)[-1] == "incident.opened"
 
@@ -106,7 +108,9 @@ def test_frigate_unreachable_is_inconclusive_at_the_end(governed, frigate, teleg
     governed.verify_actions(final=True)
     v = governed.governance.verifier.verification(aid)
     assert v["result"] == "inconclusive" and "Frigate stats unavailable" in v["note"]
-    assert telegram.texts()[-1].startswith("Could not check host.restart_service frigate")
+    assert telegram.texts()[-1].startswith(
+        "⚠️ Action check [unnamed]\nCould not check host.restart_service frigate"
+    )
 
 
 def test_other_services_and_redeploy_use_the_job_result(governed):
