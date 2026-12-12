@@ -306,11 +306,13 @@ and the camera's clock. Passwords are never printed, only their length.
 
 ### Telegram bot (`/status`, `/diag`)
 
+Every message the bot sends has the same layout, written once for all the owner's bots in the autonomy repository (`design/telegram-messages.md`, ADR-020): an icon, a title and the node's label in brackets (`Status [example-nvr]`, the label comes from `EDGE_NODE`, `[unnamed]` when unset), a summary, details and an optional next step. Reminders say `(reminder)`, tests start with `TEST - not a real alert`. The text is built in `telegram-bot/messages.py`, which has no I/O; `tests/golden/` holds the spec's examples, checked byte for byte.
+
 A small bot that runs next to Frigate and answers you in a Telegram chat:
 
 | Command | Answer |
 |---|---|
-| `/status` | One screen: load, CPU, memory, disk (free space, plus a separate `storage /mnt/storage` line with used space), temperature, AC/battery, Frigate detector speed and every camera's FPS, with a list of problems on top; with `HA_HOST` set, two more lines for Home Assistant (ping and HTTP, see below) |
+| `/status` | One screen in the shared layout: an icon and summary (`All OK` or `N need attention`), an Attention list, `Host` (CPU, Memory, Disk, Temp, Uptime), then the sections this node has: Frigate, Cameras, Storage, Home Assistant (with `HA_HOST` set: ping and web, see below), Sensors (Field Station), Power, Job processor, and Peers (other fleet nodes) |
 | `/diag` | The full diagnostics report from `collect-diagnostics.sh`, sent as a file (about 15 s): hardware, load, Docker, Frigate, config, and the host's **firewall rules, open ports**, SSH settings and service state |
 | `/testalert [percent]` | Sends you a simulated low-disk alert (default 5% free) plus the real disk state, so you can check delivery without filling a disk |
 | `/reboot <code>` | Reboots the server; needs a code from your authenticator app (off until set up, see below) |

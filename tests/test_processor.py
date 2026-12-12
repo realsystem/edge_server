@@ -104,7 +104,7 @@ def test_unreachable_or_refused_is_a_problem(telegram, frigate, host, processor)
     processor.routes["/api/v1/stats"] = (401, {"success": False})
     text = bot.build_status(b.cfg, lambda s: None)
     assert "processor: HTTP 401 (check PROCESSOR_API_KEY)" in text
-    assert "1 problem(s)" in text.splitlines()[0]
+    assert "1 needs attention" in text.splitlines()[1]
     b.cfg = b.cfg.__class__(**{**b.cfg.__dict__, "processor_url": "http://127.0.0.1:9"})
     assert "processor: no answer" in bot.build_status(b.cfg, lambda s: None)
 
@@ -112,7 +112,7 @@ def test_unreachable_or_refused_is_a_problem(telegram, frigate, host, processor)
 def test_jobs_waiting_without_a_worker(telegram, frigate, host, processor):
     b = with_processor(make_bot(telegram, frigate, host), processor)
     processor.routes["/api/v1/stats"] = (200, stats(queued=3, oldest=10 * 60))
-    assert "problem" not in bot.build_status(b.cfg, lambda s: None).splitlines()[0]  # not yet
+    assert "attention" not in bot.build_status(b.cfg, lambda s: None).splitlines()[1]  # not yet
     processor.routes["/api/v1/stats"] = (200, stats(queued=3, oldest=31 * 60))
     text = bot.build_status(b.cfg, lambda s: None)
     assert "3 job(s) have waited 31m and no processor worker is online" in text
@@ -130,7 +130,7 @@ def test_watcher_alerts_and_recovers(watcher, processor):
     assert any("no processor worker is online" in m for m in second)
     processor.routes["/api/v1/stats"] = (200, stats(queued=0, workers=["gpu-1"]))
     (third,) = run_checks(b, 1, start=T0 + 900)
-    assert "✅ Job processor: back to normal." in third
+    assert "✅ Job processor [unnamed]\nBack to normal." in third
 
 
 def test_key_from_a_file_read_at_each_check(telegram, frigate, host, processor, tmp_path):

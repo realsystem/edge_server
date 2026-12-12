@@ -189,7 +189,7 @@ class TestWatcher:
         first, second = self.farm_messages(b, T0), self.farm_messages(b, T0 + 300)
         assert first == [] and len(second) == 1 and "not reporting for 60 min" in second[0]
         write(tmp_path, doc())  # the cell is back
-        assert self.farm_messages(b, T0 + 600) == ["✅ Field Station: back to normal."]
+        assert self.farm_messages(b, T0 + 600) == ["✅ Field Station [unnamed]\nBack to normal."]
 
     def test_missing_file_is_an_alert_too(self, telegram, frigate, host, tmp_path):
         b = self.bot(telegram, frigate, host, tmp_path)
@@ -230,7 +230,9 @@ class TestWatcher:
         assert self.farm_messages(b, T0 + 180) == []
         d["entities"]["sensor.wh51_ch1_soil_moisture"]["state"] = "35"
         write(tmp_path, d)
-        assert self.farm_messages(b, T0 + 240) == ["✅ Soil moisture ch1: back to normal."]
+        assert self.farm_messages(b, T0 + 240) == [
+            "✅ Soil moisture ch1 [unnamed]\nBack to normal."
+        ]
 
     def test_a_blip_is_not_an_alert(self, telegram, frigate, host, tmp_path):
         b = self.bot(

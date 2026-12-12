@@ -141,7 +141,7 @@ class TestWhoIsAnswered:
     def test_id_answers_a_stranger_with_only_their_own_id(self, telegram, frigate, host):
         b = make_bot(telegram, frigate, host)
         send(b, "/id", user=EVE)
-        assert telegram.texts() == [f"Your Telegram user id: {EVE}"]
+        assert telegram.texts() == [f"ℹ️ Your id [unnamed]\nYour Telegram user id: {EVE}"]
 
     def test_the_allowed_user_is_still_answered(self, telegram, frigate, host):
         b = make_bot(telegram, frigate, host)
