@@ -53,6 +53,7 @@ import base64
 import hashlib
 import hmac
 import html
+import http.client
 import json
 import logging
 import os
@@ -391,7 +392,8 @@ def totp_setup(
 
 class TelegramError(Exception):
     def __init__(self, message: str, code: int | None = None):
-        super().__init__(message)
+        # whatever a library put in the text, a /bot<token>/ URL never leaves this class
+        super().__init__(mask_bot_urls(message))
         self.code = code
 
 
@@ -402,12 +404,18 @@ class Telegram:
         self._base = f"{base}/bot{token}/"
 
     def call(self, method: str, payload: dict | None = None, timeout: float = 15) -> object:
-        request = urllib.request.Request(
-            self._base + method,
-            data=json.dumps(payload or {}).encode(),
-            headers={"Content-Type": "application/json"},
+        request = self._request(
+            method, json.dumps(payload or {}).encode(), {"Content-Type": "application/json"}
         )
         return self._open(request, method, timeout)
+
+    def _request(self, method: str, data: bytes, headers: dict[str, str]) -> urllib.request.Request:
+        """The request for a Bot API call. A malformed URL raises ValueError with the whole URL in
+        its text, and the URL contains the token, so it is never passed on."""
+        try:
+            return urllib.request.Request(self._base + method, data=data, headers=headers)
+        except ValueError:
+            raise TelegramError(f"{method}: invalid request") from None
 
     def send_document(
         self, chat_id: int, filename: str, data: bytes, caption: str = "", timeout: float = 60
@@ -433,10 +441,10 @@ class Telegram:
             + b"\r\n"
         )
         parts.append(f"--{boundary}--\r\n".encode())
-        request = urllib.request.Request(
-            self._base + "sendDocument",
-            data=b"".join(parts),
-            headers={"Content-Type": f"multipart/form-data; boundary={boundary}"},
+        request = self._request(
+            "sendDocument",
+            b"".join(parts),
+            {"Content-Type": f"multipart/form-data; boundary={boundary}"},
         )
         return self._open(request, "sendDocument", timeout)
 
@@ -454,6 +462,10 @@ class Telegram:
             raise TelegramError(f"{method}: HTTP {e.code} {detail}".strip(), e.code) from None
         except (urllib.error.URLError, OSError) as e:
             raise TelegramError(f"{method}: {getattr(e, 'reason', e)}") from None
+        except (http.client.HTTPException, ValueError):
+            # InvalidURL and "URL can't contain control characters" carry the request path,
+            # which is /bot<token>/<method>
+            raise TelegramError(f"{method}: invalid request") from None
         try:
             data = json.loads(body)
         except ValueError:
@@ -2581,13 +2593,9 @@ class Bot:
             self.reply(chat_id, f"Your Telegram user id: {user_id}")
             return
         if user_id not in self.cfg.allowed:
+            # No answer at all (not even /start or /help): the id and the command name are
+            # logged so the owner can find the id to allow, never the message text.
             log.warning("ignored %s from unauthorized user id %s", command, user_id)
-            if command in ("/start", "/help"):
-                self.reply(
-                    chat_id,
-                    f"Not authorized. Your user id is {user_id}: add it to "
-                    "TELEGRAM_ALLOWED_IDS in .telegram on the server and redeploy.",
-                )
             return
 
         log.info("%s from user id %s", command, user_id)
@@ -2712,12 +2720,37 @@ def check_environment(cfg: Config) -> list[str]:
     return problems
 
 
+BOT_URL_TOKEN = re.compile(r"(/bot)[^/\s'\"]+(?=/)")
+
+
+def mask_bot_urls(text: str) -> str:
+    """Remove the token from any /bot<token>/ URL form, whatever the token looks like (a rotated
+    or never-registered token too). The shape check of autonomy-core needs a word boundary
+    before the digits, which '/bot123:...' does not have."""
+    return BOT_URL_TOKEN.sub(r"\1[REDACTED]", text)
+
+
+class BotUrlFilter(logging.Filter):
+    def filter(self, record: logging.LogRecord) -> bool:
+        record.msg, record.args = mask_bot_urls(record.getMessage()), None
+        return True
+
+
 def install_redaction(cfg: Config) -> bool:
     """Mask the bot token, the authenticator secret and secret-shaped text in every log line
-    (Autonomy M9, autonomy-core's redactor). False when autonomy-core is not installed."""
+    (Autonomy M9, autonomy-core's redactor), and any /bot<token>/ URL form even without it.
+    False, with one warning in the log, when autonomy-core is not installed."""
+    handlers = logging.getLogger().handlers
+    for handler in handlers:
+        if not any(isinstance(f, BotUrlFilter) for f in handler.filters):
+            handler.addFilter(BotUrlFilter())
     try:
         import autonomy_core as core
     except ImportError:
+        log.warning(
+            "autonomy-core is not installed: log lines are not scanned for secrets, only "
+            "/bot<token>/ URLs are masked"
+        )
         return False
     for value in (cfg.token, cfg.totp_secret):
         if value:
@@ -2726,7 +2759,7 @@ def install_redaction(cfg: Config) -> bool:
         if any(w in name.upper() for w in ("TOKEN", "SECRET", "PASSWORD", "API_KEY")) and value:
             core.REDACTOR.register(value)
     redacting = core.telemetry.RedactingFilter()
-    for handler in logging.getLogger().handlers:
+    for handler in handlers:
         if not any(isinstance(f, core.telemetry.RedactingFilter) for f in handler.filters):
             handler.addFilter(redacting)
     return True
