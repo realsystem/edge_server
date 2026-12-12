@@ -234,12 +234,12 @@ class TestAuthorization:
         b.handle_update(message(EVE, cmd))
         assert telegram.calls == []
 
-    def test_stranger_start_gets_instructions_only(self, telegram, frigate, host):
+    @pytest.mark.parametrize("cmd", ["/start", "/help"])
+    def test_stranger_start_and_help_get_no_answer(self, telegram, frigate, host, cmd):
+        # telegram-messages.md, "Who is answered": nothing except /id (tests/test_bot_secrets.py)
         b = make_bot(telegram, frigate, host)
-        b.handle_update(message(EVE, "/start"))
-        (text,) = telegram.texts()
-        assert str(EVE) in text and "TELEGRAM_ALLOWED_IDS" in text
-        assert "Frigate" not in text
+        b.handle_update(message(EVE, cmd))
+        assert telegram.calls == []
 
     def test_authorization_is_by_sender_not_chat(self, telegram, frigate, host):
         # Eve writing in a group chat that has the same id as Alice's does not get in

@@ -333,6 +333,9 @@ Setup:
    ```
 3. Open your bot in Telegram, send `/id`, put the number it answers into
    `TELEGRAM_ALLOWED_IDS` (several ids: comma-separated) and run the deploy again.
+   Anyone not on that list gets no answer at all, except to `/id`, which only tells them their own id.
+   The bot masks its token in its log and in error text, and says so in the log when `autonomy-core`
+   (the rest of the log redaction) is not installed.
 
 **Home Assistant check.** A server deployed the classic way (no fleet file, below) keeps
 checking the Home Assistant at the address built into the script (`LEGACY_HA_HOST` in
