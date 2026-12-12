@@ -96,8 +96,8 @@ jobs:
         run: |
           edge_server/lab/lab.sh say "/status"
           edge_server/lab/lab.sh say --bot pi "/status"
-          edge_server/lab/lab.sh wait "memory" 60
-          edge_server/lab/lab.sh wait --bot pi "memory" 60
+          edge_server/lab/lab.sh wait "Memory:" 60
+          edge_server/lab/lab.sh wait --bot pi "Memory:" 60
       - name: /fleet on each node lists the other (heartbeats)
         run: |
           for i in $(seq 1 12); do
@@ -180,11 +180,11 @@ jobs:
           $lab farm-status ok 5                      # below the lab's rule (<10)
           wait_for "WH51 ch3 soil moisture is low: 5 %" 90
           $lab farm-status ok 40
-          wait_for "WH51 ch3 soil moisture: back to normal" 90
+          wait_for "✅ WH51 ch3 soil moisture [" 90  # the recovery message (the alert has ⚠️)
           $lab farm-status stale                     # the cell stopped reporting
           wait_for "Field Station: not reporting" 90
           $lab farm-status ok 40
-          wait_for "Field Station: back to normal" 90
+          wait_for "✅ Field Station [" 90
       - name: Logs
         if: always()
         run: edge_server/lab/lab.sh logs telegram-bot | tail -80
