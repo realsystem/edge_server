@@ -3,9 +3,9 @@
 # updating bot.py needs a restart, not a rebuild.
 FROM python:3.12-slim
 
-# Tools used by collect-diagnostics.sh (/diag)
+# Tools used by collect-diagnostics.sh (/diag); tzdata for BOT_TIMEZONE
 RUN apt-get update \
-    && apt-get install -y --no-install-recommends procps pciutils usbutils kmod curl ca-certificates \
+    && apt-get install -y --no-install-recommends procps pciutils usbutils kmod curl ca-certificates tzdata \
     && rm -rf /var/lib/apt/lists/*
 
 # Fleets only (deploy passes WITH_CRYPTO=true): the signing libraries for the control
