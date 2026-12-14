@@ -45,6 +45,9 @@ Environment:
   EDGE_NODE             this node's name from the fleet file, shown in /status
   EDGE_OPERATORS        user ids from the fleet file, used when TELEGRAM_ALLOWED_IDS is empty
   ALERT_DISK_FREE_PERCENT, ALERT_INTERVAL, ALERT_REPEAT_HOURS  see above
+  ALERT_CPU_PERCENT, ALERT_MEM_PERCENT  alert when CPU busy / memory used stays at or above
+                        this percent (default 90; 0 = off) for ALERT_LOAD_MINUTES (default 5,
+                        1 to 60); the alert says since when, in BOT_TIMEZONE (default UTC)
 """
 
 from __future__ import annotations
@@ -55,6 +58,7 @@ import hmac
 import http.client
 import json
 import logging
+import math
 import os
 import re
 import signal
@@ -68,11 +72,13 @@ import time
 import urllib.error
 import urllib.request
 import uuid
-from collections.abc import Callable, Mapping
+from collections.abc import Callable, Mapping, Sequence
 from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass, field
+from datetime import datetime, timezone, tzinfo
 from pathlib import Path
 from typing import Any
+from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))  # messages.py, farm.py, ... sit here
 import messages as layout  # noqa: E402 - needs the line above
@@ -191,6 +197,10 @@ class Config:
     watch_interval: float = 60.0  # seconds between watcher checks
     alert_confirm: int = 3  # checks in a row before alerting (ignores restarts and blips)
     alert_temp_c: float = 85.0  # CPU temperature alert level; 0 = off
+    alert_cpu_percent: float = 90.0  # CPU busy percent alert level; 0 = off
+    alert_mem_percent: float = 90.0  # memory used percent alert level; 0 = off
+    alert_load_minutes: float = 5.0  # how long CPU or memory must stay high before alerting
+    bot_timezone: str = "UTC"  # IANA name; the "Since" time of the load alerts is shown in it
     alert_wear_percent: float = 80.0  # alert when an SSD reports this much of its life used
     status_dir: Path = Path("/status")  # disk health written by the host (smart-report.py)
     # fleet control plane (controlplane.py): on only when the host wrote status_dir/fleet.json
@@ -261,6 +271,16 @@ class Config:
                 "ALERT_TEMP_C, ALERT_DISK_WEAR_PERCENT, ALERT_CONFIRM and "
                 "ALERT_WATCH_INTERVAL must be numbers"
             ) from None
+        cpu_percent = percent_setting(env, "ALERT_CPU_PERCENT", cls.alert_cpu_percent)
+        mem_percent = percent_setting(env, "ALERT_MEM_PERCENT", cls.alert_mem_percent)
+        try:
+            load_minutes = float(env.get("ALERT_LOAD_MINUTES", cls.alert_load_minutes))
+        except ValueError:
+            raise ValueError("ALERT_LOAD_MINUTES must be a number") from None
+        if not 1 <= load_minutes <= 60:
+            raise ValueError("ALERT_LOAD_MINUTES must be between 1 and 60")
+        bot_timezone = env.get("BOT_TIMEZONE", cls.bot_timezone).strip() or cls.bot_timezone
+        load_timezone(bot_timezone)  # a wrong name stops the start, not the first alert
         ha_host = env.get("HA_HOST", cls.ha_host).strip()
         if ha_host and not HOST_RE.match(ha_host):
             raise ValueError("HA_HOST must be an IP address or host name")
@@ -308,6 +328,10 @@ class Config:
             alert_confirm=max(1, confirm),
             watch_interval=max(5.0, watch_interval),
             alert_temp_c=temp,
+            alert_cpu_percent=cpu_percent,
+            alert_mem_percent=mem_percent,
+            alert_load_minutes=load_minutes,
+            bot_timezone=bot_timezone,
             alert_wear_percent=wear,
             status_dir=Path(env.get("STATUS_DIR", str(cls.status_dir))),
             control_key=Path(env.get("CONTROL_KEY", str(cls.control_key))),
@@ -500,6 +524,26 @@ def human_duration(seconds: float) -> str:
     if hours:
         return f"{hours}h {minutes}m"
     return f"{minutes}m"
+
+
+def percent_setting(env: Mapping[str, str], name: str, default: float) -> float:
+    try:
+        value = float(env.get(name, default))
+    except ValueError:
+        raise ValueError(f"{name} must be a number") from None
+    if not 0 <= value <= 100:
+        raise ValueError(f"{name} must be between 0 and 100")
+    return value
+
+
+def load_timezone(name: str) -> tzinfo:
+    """The zone of BOT_TIMEZONE. 'UTC' needs no time zone database on the machine."""
+    if name.upper() == "UTC":
+        return timezone.utc
+    try:
+        return ZoneInfo(name)
+    except (ZoneInfoNotFoundError, ValueError, OSError):  # not a name, or no tz database
+        raise ValueError("BOT_TIMEZONE must be a time zone name") from None
 
 
 def gib(n: float) -> str:
@@ -1186,6 +1230,10 @@ class Bot:
     _locked_until: dict[int, float] = field(default_factory=dict)
     _reboot_timer: threading.Timer | None = None
     _incidents: dict[str, Incident] = field(default_factory=dict)
+    _cpu_sample: tuple[float, float] | None = None  # (busy, total) jiffies at the last check
+    _load_since: dict[str, float] = field(
+        default_factory=dict
+    )  # wall time of the first high reading
     _farm_rules: list = field(default_factory=list)  # farm.Rule, parsed once from FARM_ALERTS
     _farm_rules_read: bool = False
     _active_jobs: set[str] = field(default_factory=set)
@@ -1374,13 +1422,21 @@ class Bot:
         problem: str | None,
         now: float,
         confirm: int | None = None,
+        details: Sequence[str] = (),
+        next_step: str | None = None,
     ) -> str | None:
         event = self.step(key, label, problem, now, confirm)
         if event == "recovered":
             return layout.recovery(self.cfg.node, label)
         if event and problem:
             return layout.render(
-                "attention", self.cfg.node, label, problem, reminder=event == "reminder"
+                "attention",
+                self.cfg.node,
+                label,
+                problem,
+                details,
+                next_step,
+                reminder=event == "reminder",
             )
         return None
 
@@ -1449,6 +1505,102 @@ class Bot:
             return []  # in the hysteresis band: no change either way
         message = self.judge("temperature", "CPU temperature", problem, now)
         return [message] if message else []
+
+    # -- CPU and memory load -------------------------------------------------
+
+    def load_confirm(self) -> int:
+        """Checks in a row that make up ALERT_LOAD_MINUTES at the watcher interval."""
+        return max(1, math.ceil(self.cfg.alert_load_minutes * 60 / self.cfg.watch_interval))
+
+    def load_minutes(self) -> float:
+        """The minutes the alert really waits (rounded up to whole checks)."""
+        return self.load_confirm() * self.cfg.watch_interval / 60
+
+    def since_text(self, key: str, high: bool) -> str:
+        """HH:MM ZONE of the first high reading of this incident; forgotten once it ends."""
+        if not high:
+            self._load_since.pop(key, None)
+            return ""
+        started = self._load_since.setdefault(key, self.clock())
+        moment = datetime.fromtimestamp(started, load_timezone(self.cfg.bot_timezone))
+        return moment.strftime("%H:%M %Z")
+
+    def watch_load(
+        self,
+        key: str,
+        title: str,
+        percent: float,
+        limit: float,
+        now: float,
+        summary: str,
+        details: Callable[[str], str],
+        next_step: str,
+    ) -> list[str]:
+        if percent >= limit:
+            since = self.since_text(key, True)
+            problem: str | None = summary
+        elif percent < limit - 5:
+            self.since_text(key, False)
+            since, problem = "", None
+        else:
+            return []  # in the hysteresis band: no change either way
+        message = self.judge(
+            key,
+            title,
+            problem,
+            now,
+            confirm=self.load_confirm(),
+            details=[details(since)] if problem else (),
+            next_step=next_step,
+        )
+        return [message] if message else []
+
+    def watch_cpu(self, now: float) -> list[str]:
+        """CPU busy percent between this check and the previous one (no sleeping here)."""
+        previous, sample = self._cpu_sample, cpu_times(self.cfg.proc)
+        self._cpu_sample = sample
+        limit = self.cfg.alert_cpu_percent
+        if limit <= 0 or sample is None or previous is None:
+            return []
+        busy, total = sample[0] - previous[0], sample[1] - previous[1]
+        if total <= 0:
+            return []  # the counters did not move (or went back after a reboot)
+        percent = min(100.0, max(0.0, 100 * busy / total))
+        minutes = self.load_minutes()
+        return self.watch_load(
+            "cpu_load",
+            "High CPU load",
+            percent,
+            limit,
+            now,
+            f"CPU has been above {limit:g}% for {minutes:g} minutes. Recording may fall behind.",
+            lambda since: layout.pairs(("CPU", f"{percent:.0f}%"), ("Since", since)),
+            "Check the Frigate processes, or wait if a job is running.",
+        )
+
+    def watch_memory(self, now: float) -> list[str]:
+        limit = self.cfg.alert_mem_percent
+        info = meminfo(self.cfg.proc)
+        total, available = info.get("MemTotal", 0), info.get("MemAvailable")
+        if limit <= 0 or total <= 0 or available is None:
+            return []
+        percent = min(100.0, max(0.0, 100 * (total - available) / total))
+        minutes = self.load_minutes()
+        return self.watch_load(
+            "memory_load",
+            "High memory use",
+            percent,
+            limit,
+            now,
+            f"Memory has been above {limit:g}% for {minutes:g} minutes. "
+            "The system may start killing processes.",
+            lambda since: layout.pairs(
+                ("Memory", f"{percent:.0f}%"),
+                ("Available", f"{gib(available)} GB"),
+                ("Since", since),
+            ),
+            "Check which container is growing; restart it if it keeps climbing.",
+        )
 
     def watch_disk_health(self, now: float) -> list[str]:
         path = self.cfg.status_dir / "disks.json"
@@ -1522,7 +1674,13 @@ class Bot:
     def watch_messages(self, now: float | None = None) -> list[str]:
         now = time.monotonic() if now is None else now
         messages: list[str] = []
-        checks = [self.watch_frigate, self.watch_temperature, self.watch_disk_health]
+        checks = [
+            self.watch_frigate,
+            self.watch_temperature,
+            self.watch_cpu,
+            self.watch_memory,
+            self.watch_disk_health,
+        ]
         if self.cfg.processor_url:
             checks.append(self.watch_processor)
         if self.cfg.farm_status is not None:

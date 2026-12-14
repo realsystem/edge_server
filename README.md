@@ -397,6 +397,8 @@ so once when it is fixed. Disk space is checked every 5 minutes.
 | Frigate not responding | the Frigate API does not answer | `ALERT_WATCH=false` turns all of the rows below off |
 | Camera offline | an enabled camera delivers no video | |
 | CPU hot | 85 °C or more (clears below 80 °C) | `ALERT_TEMP_C` (0 = off) |
+| High CPU load | CPU busy 90% or more for 5 minutes (clears below 85%) | `ALERT_CPU_PERCENT` (0 = off), `ALERT_LOAD_MINUTES` |
+| High memory use | memory used 90% or more for 5 minutes (clears below 85%) | `ALERT_MEM_PERCENT` (0 = off), `ALERT_LOAD_MINUTES` |
 | Disk failing or worn out | SMART health fails, bad sectors, SSD 80% worn | `ALERT_DISK_WEAR_PERCENT` |
 | Disk health not checked | no report for 3 days (the checker died) | |
 
@@ -415,6 +417,14 @@ commands only) and `/diag` states how old the data is. `sudo ./collect-diagnosti
 on the server collects it live.
 Other settings: `ALERT_CONFIRM=3` (checks in a row), `ALERT_WATCH_INTERVAL=60`
 (seconds, at least 5), `ALERT_INTERVAL=300` (disk space), `ALERT_REPEAT_HOURS=6`.
+
+The two load alerts measure the CPU between two checks (the first check after a start only
+takes a reading) and count memory as `MemTotal` minus `MemAvailable`. `ALERT_LOAD_MINUTES`
+(1 to 60, default 5) is how long the load must stay high; it is rounded up to whole checks of
+`ALERT_WATCH_INTERVAL`, and the message states the real time. Between the limit and 5 points
+below it nothing changes. The alert says since when (`Since: 11:23 PST`) in the time zone
+`BOT_TIMEZONE` (an IANA name such as `America/Los_Angeles`; default `UTC`). A wrong name or a
+percent outside 0 to 100 stops the bot at start with a message naming the setting.
 
 A silent bot can also mean a dead server. For that case use an outside "dead-man's
 switch" (a service that alerts you when your server stops pinging it, such as

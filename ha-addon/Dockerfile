@@ -7,7 +7,7 @@ FROM ${BUILD_FROM}
 # autonomy-core pinned to a commit, the commit of the core-v0.7.0 tag (keep in step with telegram-bot/Dockerfile and pyproject.toml)
 ARG AUTONOMY_CORE_REF=91151a8ea3355cb3d60db6d22ca1eee510d50674
 RUN apt-get update \
-    && apt-get install -y --no-install-recommends procps curl ca-certificates \
+    && apt-get install -y --no-install-recommends procps curl ca-certificates tzdata \
     && rm -rf /var/lib/apt/lists/* \
     && pip install --no-cache-dir "cryptography>=41" "PyYAML>=6" \
         "autonomy-core[cedar] @ https://github.com/realsystem/autonomy/archive/${AUTONOMY_CORE_REF}.tar.gz#subdirectory=core/python"
