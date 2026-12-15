@@ -20,6 +20,7 @@
 #   host.sh                          laptop or server, and the power settings for it
 #   preflight.sh packages.sh network.sh storage.sh
 #   stack.sh control-plane.sh telegram.sh services.sh plugins.sh redeploy.sh
+#   bmc.sh                           the DIY BMC appliance (--bmc): a Raspberry Pi without Frigate
 #===============================================================================
 
 set -euo pipefail
@@ -56,7 +57,7 @@ source "$EDGE_LIB_DIR/config.sh"
 # STEPS (functions only: loading them changes nothing)
 #-------------------------------------------------------------------------------
 for _lib in common os platform host preflight packages network storage \
-    control-plane telegram frigate stack glances services protect heartbeat recordings plugins redeploy; do
+    control-plane telegram frigate stack glances services protect heartbeat recordings plugins bmc redeploy; do
     # shellcheck source=/dev/null
     source "$EDGE_LIB_DIR/$_lib.sh"
 done
@@ -73,6 +74,7 @@ Usage: sudo ./deploy-edge-server.sh [--auto | --uninstall]
        ./deploy-edge-server.sh --config fleet.yaml --node NAME --check
        sudo ./deploy-edge-server.sh --write-config fleet.yaml --node NAME
        sudo ./deploy-edge-server.sh --classic
+       sudo ./deploy-edge-server.sh --bmc [--bmc-config FILE]
        ./deploy-edge-server.sh --ha-node [--site FILE] [--yes]
 
   (no option)  deploy or update this server, asking questions where needed
@@ -93,6 +95,10 @@ Usage: sudo ./deploy-edge-server.sh [--auto | --uninstall]
   --check      with --config: validate the file and print what it would deploy, then stop
   --write-config F  write a one-node fleet file from this install's current settings
   --classic    leave fleet mode: forget the saved fleet file, settings stay as deployed
+  --bmc        deploy the DIY BMC appliance (bmc/README.md) on a fresh Raspberry Pi instead of
+               the Frigate server: no Docker, Frigate or bot, only the watchdog daemon, its
+               hardware watchdog, a firewall and Tailscale. Settings are saved for later runs.
+  --bmc-config FILE  the BMC's config.yaml (bmc/config.example.yaml); implies --bmc
   --ha-node    configure a Home Assistant OS node (a Raspberry Pi) from this machine:
                asks for its address and what to deploy, shows the plan, backs the node
                up, copies only files it owns, checks the configuration and restores the
@@ -105,6 +111,11 @@ EOF
 run_deploy() {
     info "Starting deployment at $(date)"
     info "Log file: $LOG_FILE"
+    if [[ "$DEPLOY_PROFILE" == "bmc" ]]; then
+        run_deploy_bmc
+        info "Deployment completed successfully at $(date)"
+        return 0
+    fi
     if [[ "$FLEET_ACTIVE" == "true" ]]; then
         info "Fleet mode: node $FLEET_NODE at site $EDGE_SITE, roles ${FLEET_ROLES:-?}"
         case ",${FLEET_ROLES:-}," in
@@ -162,6 +173,16 @@ main() {
                 fi
                 shift # the value was read by the fleet block at the top of the file
                 ;;
+            --bmc) DEPLOY_PROFILE=bmc ;;
+            --bmc-config)
+                if (($# < 2)); then
+                    echo "--bmc-config needs a file" >&2
+                    return 2
+                fi
+                DEPLOY_PROFILE=bmc
+                BMC_CONFIG_FILE="$2"
+                shift
+                ;;
             --classic | --check) ;;
             --ha-node) ;; # handled at the top of the file
             -h | --help)
@@ -202,6 +223,12 @@ main() {
         return 2
     fi
 
+    if [[ "$mode" == "manual" && -z "$DEPLOY_PROFILE_GIVEN" && "$DEPLOY_PROFILE" == "full" \
+        && "$(saved_deploy_profile)" == "bmc" && "$uninstall" != "true" ]]; then
+        echo "This machine was deployed as a BMC appliance. Run it with --bmc to update it," >&2
+        echo "or DEPLOY_PROFILE=full to deploy the Frigate server here instead." >&2
+        return 2
+    fi
     if [[ "$uninstall" == "true" && "$mode" != "manual" ]]; then
         echo "--uninstall is for manual runs and cannot be combined with --auto" >&2
         return 2

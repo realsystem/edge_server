@@ -1,0 +1,39 @@
+[Unit]
+Description=DIY BMC / IPMI watchdog controller
+Documentation=file:///opt/diy-bmc/README.md
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=notify
+NotifyAccess=main
+User=diy-bmc
+Group=diy-bmc
+# gpio: /dev/gpiochip*   (create with: sudo groupadd -f gpio ; Raspberry Pi OS already has it)
+SupplementaryGroups=gpio
+ExecStart=/usr/bin/python3 /opt/diy-bmc/bmc_daemon.py --config /etc/diy-bmc/config.yaml
+Restart=always
+RestartSec=5
+# The daemon sends WATCHDOG=1 only while every host loop is alive. If it hangs, systemd restarts it.
+WatchdogSec=60
+StateDirectory=diy-bmc
+ConfigurationDirectory=diy-bmc
+# Stopping the service must leave the outputs idle; give it time to do that.
+TimeoutStopSec=20
+
+# Hardening. ping needs CAP_NET_RAW; NoNewPrivileges would block file capabilities,
+# so the capability is granted as an ambient one instead.
+AmbientCapabilities=CAP_NET_RAW
+CapabilityBoundingSet=CAP_NET_RAW
+NoNewPrivileges=true
+ProtectSystem=strict
+ProtectHome=true
+PrivateTmp=true
+ProtectKernelTunables=true
+ProtectControlGroups=true
+RestrictAddressFamilies=AF_UNIX AF_INET AF_INET6
+RestrictNamespaces=true
+LockPersonality=true
+
+[Install]
+WantedBy=multi-user.target

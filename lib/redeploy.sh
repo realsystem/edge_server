@@ -249,6 +249,8 @@ auto_apply() {
     set -e
     if ((rc != 0)); then
         detail="the deploy script failed (exit $rc)"
+    elif [[ "$DEPLOY_PROFILE" == "bmc" ]]; then
+        bmc_verify || detail="the diy-bmc service did not come up within ${BMC_VERIFY_TIMEOUT} seconds"
     elif ! verify_stack; then
         detail="the containers or Frigate did not come up within ${VERIFY_TIMEOUT} seconds"
     fi

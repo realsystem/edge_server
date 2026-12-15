@@ -3,7 +3,7 @@
 [![Test](https://github.com/realsystem/edge_server/actions/workflows/test.yml/badge.svg)](https://github.com/realsystem/edge_server/actions/workflows/test.yml)
 
 Headless Ubuntu or Debian edge server for Frigate NVR and Tailscale, with optional Home Assistant and
-Mosquitto MQTT.
+Mosquitto MQTT. Also deploys a DIY BMC on a Raspberry Pi (see below).
 
 **Planned:** a fleet of nodes at one or more sites that watch each other, fix known problems
 on their own and report to a Telegram group, configured from one `fleet.yaml`. See the draft
@@ -51,6 +51,26 @@ Optional monitoring plugins. They publish to Home Assistant via MQTT when
 | **Victron Smart Shunt** | Battery monitor via BLE. Reads voltage, current, SoC from Victron SmartShunt. | Victron SmartShunt with Bluetooth, encryption key from Victron Connect app |
 | **Renogy Rover MPPT** | Solar charger monitor via BLE. Reads PV voltage/power, battery status, charge state. | Renogy MPPT controller with BT-2 module |
 | **NUT Power Monitor** | Auto-shutdown on power loss. Monitors laptop battery and triggers shutdown after configurable time on battery. | Laptop with battery (Linux) |
+
+## DIY BMC (a Raspberry Pi that recovers other hosts)
+
+[`bmc/`](bmc/README.md) is a separate kind of node: a dedicated Raspberry Pi (Raspberry Pi OS Lite) that watches
+Linux hosts on your LAN by ping and TCP, recovers a hung one with an ACPI power-button pulse and then a hard
+power cycle (ATX optocouplers, a relay, or Wake-on-LAN), and shows each host in Home Assistant over MQTT
+Discovery, so it keeps working when HAOS updates or reboots. The deploy script sets it up on a fresh Pi,
+without Docker, Frigate or the bot:
+
+```bash
+sudo apt update && sudo apt install -y git
+git clone https://github.com/realsystem/edge_server.git && cd edge_server
+cp bmc/config.example.yaml ~/bmc.yaml && nano ~/bmc.yaml      # keep dry_run: true at first
+sudo ./deploy-edge-server.sh --bmc-config ~/bmc.yaml
+```
+
+It checks the config first, installs the daemon as a systemd service with the Pi's hardware watchdog, a firewall
+(the API from the local network and Tailscale only) and Tailscale, and waits until the API answers. The API token
+and the MQTT password are kept in their own files, never in the config or the log. Wiring, the bench checklist
+and Home Assistant steps are in [bmc/README.md](bmc/README.md). It is not a fleet role yet: use it without `--config`.
 
 ## Off-site heartbeat monitor and VM helpers
 
@@ -951,6 +971,7 @@ results appear only in `/audit`.
 **Target scripts (run on the Ubuntu or Debian server via SSH):**
 - `initial-setup.sh` — Optional first step: static IP, formatting an external drive, a full `apt upgrade` (the deploy installs Docker and everything else itself)
 - `deploy-edge-server.sh` — Deploy the stack (Frigate, Tailscale, firewall, Telegram bot; optional Home Assistant, MQTT). An outline that runs the steps in `lib/` (one file per area; `lib/os/` holds what differs between Ubuntu and Debian)
+- `bmc/` + `lib/bmc.sh` — the DIY BMC appliance and its deploy step (`--bmc`), see [bmc/README.md](bmc/README.md)
 - `tools/fleet.py` — reads and checks the optional `fleet.yaml` (or signed registry) for the deploy script (`examples/fleet.*.yaml`)
 - `telegram-bot/governance.py` — host actions through the Autonomy policy check and action gateway, with an audit log (`/audit`)
 - `telegram-bot/controlplane.py` — signed heartbeats between the nodes of a fleet (only used with two or more nodes); built on [`autonomy-core`](https://github.com/realsystem/autonomy/tree/main/core), and speaks Autonomy envelopes to peers that support them
