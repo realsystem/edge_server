@@ -2199,7 +2199,12 @@ class TestFleetCommand:
         b.setup_control()
         assert b.control is None and "fleet control plane is off" in caplog.text
         b.handle_update(message(ALICE, "/status"))
-        assert telegram.texts()[-1].startswith("<pre>✅ Status [")
+        # still answers, and now says what is off (ADR-021)
+        assert telegram.texts()[-1].startswith("<pre>⚠️ Status [")
+        assert (
+            " - Feature off: the fleet control plane (a file it needs could not be accessed)"
+            in telegram.texts()[-1]
+        )
 
     def test_a_missing_crypto_library_does_the_same(
         self, telegram, frigate, host, fleet_files, monkeypatch, caplog

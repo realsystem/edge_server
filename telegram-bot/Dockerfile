@@ -14,7 +14,7 @@ RUN apt-get update \
 # engine, without which a signed policy bundle fails closed). Without them everything else works and the bot says so
 # in its log.
 ARG WITH_CRYPTO=false
-ARG AUTONOMY_CORE_REF=91151a8ea3355cb3d60db6d22ca1eee510d50674
+ARG AUTONOMY_CORE_REF=1a3d56e25e9d209bbf81109f09ce4ead832fcefd
 RUN if [ "$WITH_CRYPTO" = "true" ]; then pip install --no-cache-dir "cryptography>=41" \
         "autonomy-core[cedar] @ https://github.com/realsystem/autonomy/archive/${AUTONOMY_CORE_REF}.tar.gz#subdirectory=core/python"; \
     fi

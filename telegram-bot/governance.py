@@ -30,6 +30,7 @@ from typing import Any
 import autonomy_core as core
 from autonomy_core.gateway import ActionGateway, AdapterResult
 from autonomy_core.pdp import Pdp, PolicyBundle, decision_request, load_bundle
+from autonomy_core.state import read_state
 
 log = logging.getLogger("edge-bot.governance")
 
@@ -72,14 +73,22 @@ def cell_name(fleet_config: dict[str, Any] | None) -> str:
     return name if core.is_name(name) else "local"
 
 
+def _parse_jobs(raw: bytes) -> dict[str, dict[str, Any]]:
+    data = json.loads(raw)
+    if not isinstance(data, dict) or not all(isinstance(v, dict) for v in data.values()):
+        raise ValueError("not a map of job results")
+    return data
+
+
 def load_or_create_key(path: Path) -> Any:
-    try:
-        return core.load_private_key(path)
-    except (OSError, ValueError):
-        key = core.generate_private_key()
-        core.save_private_key(key, path)
+    """The node's key. A new one is made only when the file is missing (ADR-021): a file that
+    exists but cannot be read raises ``core.KeyUnreadable`` and is left as it is, because a new
+    key would change this node's identity without anyone noticing."""
+    existed = path.exists()
+    key = core.load_or_create_private_key(path)
+    if not existed:
         log.info("governance: created %s", path)
-        return key
+    return key
 
 
 class Governance:
@@ -160,10 +169,14 @@ class Governance:
         self.boot_time = boot_time
         self.frigate_started = frigate_started
         self.jobs_file = state_dir / "job-results.json"
-        try:
-            self.jobs: dict[str, dict[str, Any]] = json.loads(self.jobs_file.read_text())
-        except (OSError, ValueError):
-            self.jobs = {}
+        # our own file, so the same rule as the core stores applies (ADR-021): kept aside, reported
+        jobs, self.jobs_problem = read_state(
+            self.jobs_file,
+            _parse_jobs,
+            what="job results unreadable",
+            effect="restart outcomes are not confirmed until new jobs finish",
+        )
+        self.jobs: dict[str, dict[str, Any]] = jobs or {}
         probes = {"host.job_result": core.Probe(self._probe_job, independent=False)}
         if boot_time is not None:
             probes["host.boot_time"] = core.Probe(self._probe_boot, independent=True)
@@ -189,6 +202,22 @@ class Governance:
             audit=self.audit,
             tracer=self.tracer,
         )
+
+    def problems(self) -> dict[str, Any]:
+        """State files that could not be read at start, by store name (``StateProblem``)."""
+        found: dict[str, Any] = dict(
+            core.collect_problems({"control": self.control, "approvals": self.approvals})
+        )
+        if self.jobs_problem is not None:
+            found["job-results"] = self.jobs_problem
+        return found
+
+    def hold_mode(self) -> str:
+        """``none``, ``hold`` (everything automatic) or ``suspend`` (a cell or a component)."""
+        orders = self.control.active()
+        if any(o.get("kind") == "hold" for o in orders):
+            return "hold"
+        return "suspend" if orders else "none"
 
     def request(
         self,

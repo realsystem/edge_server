@@ -958,6 +958,7 @@ def build_status(
     cfg: Config,
     sleep: Callable[[float], None] = time.sleep,
     peers: list[str] | None = None,
+    attention: Sequence[str] = (),
 ) -> str:
     """/status in the layout of telegram-messages.md: Host, then the sections of what this node
     has (Frigate, Cameras, Storage; Home Assistant, Sensors, Power), then Peers."""
@@ -1043,6 +1044,7 @@ def build_status(
 
     if not host and not any(lines for _, lines in sections):
         return layout.status(cfg.node, [], [], cannot="the host figures cannot be read")
+    problems += attention
     return layout.status(
         cfg.node,
         problems,
@@ -1216,6 +1218,33 @@ def disk_problems(disk: dict, wear_limit: float) -> list[str]:
 
 
 @dataclass
+class FeatureOff:
+    """A feature that cannot run (ADR-021): told to the owner once per boot, listed in /status."""
+
+    id: str  # lower case, e.g. "governed-actions"; also sent in the heartbeat
+    what: str  # "governed actions"
+    why: str  # one line, no secrets, no file contents
+    still_works: str
+    next_step: str
+    kept: str | None = None  # base name of a file set aside as <name>.unreadable-<stamp>
+    plural: bool = False
+
+
+DIRECT_PATH = "status, alerts, /restart, /reboot and /redeploy (without policy check or audit)"
+OWNER_CONTACT_FILE = "owner-contact"
+
+
+def why_off(error: BaseException) -> str:
+    """One owner-readable line for a failed start. Names the kind of failure, never its text
+    (an exception message can hold a path or a value that must not be sent to a chat)."""
+    if type(error).__name__ == "KeyUnreadable":
+        return "its signing key could not be read"
+    if isinstance(error, OSError):
+        return "a file it needs could not be accessed"
+    return f"it could not start ({type(error).__name__})"
+
+
+@dataclass
 class Bot:
     cfg: Config
     api: Telegram
@@ -1245,6 +1274,10 @@ class Bot:
     governance: Any = None  # governance.Governance: host actions through PDP and gateway
     assistant: Any = None  # assistant.Assistant: /ask (Autonomy M7)
     _governed: dict[str, str] = field(default_factory=dict)  # job kind -> action id
+    features_off: list[FeatureOff] = field(default_factory=list)
+    _features_told: set[str] = field(default_factory=set)
+    _owner_contact: float | None = None  # when an allowed user last wrote to the bot
+    _owner_contact_saved: float = 0.0
 
     # -- sending ----------------------------------------------------------
 
@@ -1280,7 +1313,93 @@ class Bot:
 
     def cmd_status(self, chat_id: int) -> None:
         peers = self.control.peer_lines() if self.control else []
-        self.reply(chat_id, build_status(self.cfg, self.sleep, peers), pre=True)
+        self.reply(chat_id, build_status(self.cfg, self.sleep, peers, self.attention()), pre=True)
+
+    # -- features that cannot run (ADR-021) -------------------------------
+
+    def switch_off(self, feature: FeatureOff) -> None:
+        """Record that a feature is off. The bot goes on with everything else."""
+        self.features_off = [f for f in self.features_off if f.id != feature.id] + [feature]
+        log.warning("%s is off: %s", feature.what, feature.why)
+
+    def switch_on(self, feature_id: str) -> None:
+        self.features_off = [f for f in self.features_off if f.id != feature_id]
+        self._features_told.discard(feature_id)
+
+    def attention(self) -> list[str]:
+        return [layout.feature_off_line(f.what, f.why) for f in self.features_off]
+
+    def tell_features_off(self) -> None:
+        """Once per boot, to every allowed chat. Not retried: /status keeps listing it."""
+        for f in self.features_off:
+            if f.id in self._features_told:
+                continue
+            self._features_told.add(f.id)
+            self.broadcast(
+                [
+                    layout.feature_off(
+                        self.cfg.node,
+                        f.what,
+                        f.why,
+                        f.still_works,
+                        f.next_step,
+                        kept=f.kept,
+                        plural=f.plural,
+                    )
+                ]
+            )
+
+    def note_state_problems(self) -> None:
+        """Turn what governance found unreadable at start into owner-facing state."""
+        if self.governance is None:
+            return
+        for name, problem in self.governance.problems().items():
+            log.warning("state problem (%s): %s", name, problem.message())
+            if name == "control":  # restricting state: acting as `hold all` until a resume
+                self.switch_off(
+                    FeatureOff(
+                        "automatic-actions",
+                        "automatic actions",
+                        "control state could not be read; everything automatic is on hold",
+                        "owner commands with a code, status, alerts",
+                        "Send /resume all with your code to lift the hold.",
+                        kept=problem.quarantined_as,
+                        plural=True,
+                    )
+                )
+
+    # -- when the owner last wrote (shown to peers, never acted on) -------
+
+    def load_owner_contact(self) -> None:
+        try:
+            self._owner_contact = float((self.cfg.control_state / OWNER_CONTACT_FILE).read_text())
+        except (OSError, ValueError):
+            self._owner_contact = None
+
+    def note_owner_contact(self) -> None:
+        now = self.clock()
+        self._owner_contact = now
+        if now - self._owner_contact_saved < 60 or not self.cfg.control_state.is_dir():
+            return
+        self._owner_contact_saved = now
+        path = self.cfg.control_state / OWNER_CONTACT_FILE
+        try:
+            tmp = path.with_name(path.name + ".tmp")
+            tmp.write_text(f"{now:.0f}")
+            os.replace(tmp, path)
+        except OSError as e:
+            log.warning("cannot save the time of the last owner message: %s", e)
+
+    def health_extra(self) -> dict[str, Any]:
+        """The optional heartbeat fields of spec 0.7.0."""
+        age = None
+        if self._owner_contact is not None:
+            age = max(0, int(self.clock() - self._owner_contact))
+        return {
+            "hold_mode": self.governance.hold_mode() if self.governance is not None else "none",
+            "features_off": [{"id": f.id, "reason": f.why[:200]} for f in self.features_off],
+            "owner_contact_age_s": age,
+        }
 
     def cmd_diag(self, chat_id: int) -> None:
         if not self._diag_lock.acquire(blocking=False):
@@ -1767,7 +1886,7 @@ class Bot:
             self.assistant = assistant.Assistant(
                 models,
                 tools={
-                    "node.status": lambda: build_status(cfg, self.sleep),
+                    "node.status": lambda: build_status(cfg, self.sleep, None, self.attention()),
                     "node.audit": lambda: (
                         self.governance.audit_text(15) if self.governance else "audit log off"
                     ),
@@ -1783,6 +1902,16 @@ class Bot:
         except Exception as e:  # noqa: BLE001 - /ask is optional
             log.warning("/ask off: %s", e)
             self.assistant = None
+            if cfg.models_config or cfg.llm_model:  # only when the owner set /ask up
+                self.switch_off(
+                    FeatureOff(
+                        "ask",
+                        "/ask",
+                        why_off(e),
+                        "everything else",
+                        "Fix the cause (the bot's log names it), then restart the bot.",
+                    )
+                )
             return
         log.info("/ask on%s", " (LLM review of governed actions on)" if cfg.model_review else "")
 
@@ -1888,6 +2017,21 @@ class Bot:
         except Exception as e:  # noqa: BLE001 - the bot keeps the direct path
             log.warning("governed actions off (%s): %s", type(e).__name__, e)
             self.governance = None
+            unreadable_key = type(e).__name__ == "KeyUnreadable"
+            self.switch_off(
+                FeatureOff(
+                    "governed-actions",
+                    "governed actions",
+                    why_off(e),
+                    DIRECT_PATH,
+                    (
+                        "Restore the key file from a backup, then restart the bot. A new key is never made for you."
+                        if unreadable_key
+                        else "Fix the cause (the bot's log names it), then restart the bot."
+                    ),
+                    plural=True,
+                )
+            )
             return
         log.info(
             "governed actions on: cell %s, policy bundle %s; outcomes verified every %g s",
@@ -2090,6 +2234,8 @@ class Bot:
         if self._totp_gate(chat_id, user_id, message, args[-1:], "resume", lambda: None) is None:
             return
         self.governance.order("resume", scope, "resumed by the owner", user_id)
+        if self.governance.hold_mode() == "none":
+            self.switch_on("automatic-actions")
         self.say(chat_id, "ok", "Resume", f"Resumed {scope}.")
 
     def cmd_audit(self, chat_id: int) -> None:
@@ -2125,6 +2271,19 @@ class Bot:
             plane.start(self.cfg.control_bind)
         except Exception as e:  # a broken fleet setup must not take /status down with it
             log.error("fleet control plane is off: %s: %s", type(e).__name__, e)
+            self.switch_off(
+                FeatureOff(
+                    "fleet-control-plane",
+                    "the fleet control plane",
+                    why_off(e),
+                    "status, alerts and commands on this node; no node-to-node messages",
+                    (
+                        "Restore the key file from a backup, then restart the bot."
+                        if type(e).__name__ == "KeyUnreadable"
+                        else "Fix the cause (the bot's log names it), then restart the bot."
+                    ),
+                )
+            )
             return
         self.control = plane
         self.setup_peer_commands()
@@ -2310,6 +2469,16 @@ class Bot:
             )
         except Exception as e:  # noqa: BLE001 - a broken grant list must not take the bot down
             log.error("peer commands are off: %s: %s", type(e).__name__, e)
+            self.switch_off(
+                FeatureOff(
+                    "peer-commands",
+                    "peer commands",
+                    why_off(e),
+                    "everything else, including /fleet",
+                    "Check PEER_GRANTS, then restart the bot.",
+                    plural=True,
+                )
+            )
             return
         self.control.on_command = self._on_peer_command
         log.info("peer commands on for: %s", ", ".join(sorted(g[4:] for g in grants)))
@@ -3058,6 +3227,7 @@ class Bot:
             return
 
         log.info("%s from user id %s", command, user_id)
+        self.note_owner_contact()
         if command == "/status":
             self.cmd_status(chat_id)
         elif command == "/diag":
@@ -3122,12 +3292,17 @@ class Bot:
         self.setup_control()
         self.setup_governance()
         self.setup_assistant()
+        self.note_state_problems()
+        self.load_owner_contact()
+        if self.control is not None:
+            self.control.health_extra = self.health_extra
         if self.governance is not None:
             threading.Thread(target=self.verify_loop, daemon=True).start()
         try:
             self.api.call("setMyCommands", {"commands": self.commands()})
         except TelegramError as e:
             log.warning("could not register the command menu: %s", e)
+        self.tell_features_off()
         log.info(
             "bot started; %d authorized user(s); commands: /status /diag /testalert /id /help%s",
             len(self.cfg.allowed),

@@ -95,9 +95,13 @@ def _crypto() -> Any:
 
 def load_private_key(path: str | Path) -> Any:
     ed25519, serialization = _crypto()
-    key = serialization.load_pem_private_key(Path(path).read_bytes(), password=None)
+    raw = Path(path).read_bytes()  # a missing file is FileNotFoundError, not "unreadable"
+    try:
+        key = serialization.load_pem_private_key(raw, password=None)
+    except (ValueError, TypeError) as exc:
+        raise core.KeyUnreadable(f"{path} is not a usable key ({type(exc).__name__})") from exc
     if not isinstance(key, ed25519.Ed25519PrivateKey):
-        raise ValueError(f"{path} is not an Ed25519 key")
+        raise core.KeyUnreadable(f"{path} is not an Ed25519 key")
     return key
 
 
@@ -196,6 +200,9 @@ class Peer:
     rejected: int = 0
     last_reject: str = ""
     envelope: bool = False  # it advertised Autonomy envelopes in its last heartbeat
+    hold_mode: str = ""  # none | hold | suspend, as its last heartbeat said ("" = not said)
+    features_off: list[str] = field(default_factory=list)  # ids of what it said is off
+    owner_contact_age_s: int | None = None  # seconds since its owner last wrote to it
 
 
 def make_message(
@@ -357,6 +364,8 @@ class ControlPlane:
         }
         # set by the bot (peer commands, ADR-018); raises Reject to refuse a request
         self.on_command: Callable[[Peer, dict], None] | None = None
+        # the bot sets this: {"hold_mode": ..., "features_off": [...], "owner_contact_age_s": ...}
+        self.health_extra: Callable[[], dict[str, Any]] | None = None
         self._log_times: dict[tuple, float] = {}
 
     # ------------------------------------------------------------ receiving
@@ -613,6 +622,19 @@ class ControlPlane:
         peer.skew = float(message["created"]) - now
         peer.seq = int(message["seq"])
         peer.envelope = str(body.get("envelope", "")).split(".")[0] == ENVELOPE.split(".")[0]
+        # optional fields (spec 0.7.0): an older node does not send them
+        mode = body.get("hold_mode")
+        peer.hold_mode = mode if mode in ("none", "hold", "suspend") else ""
+        off = body.get("features_off")
+        peer.features_off = (
+            [str(f["id"])[:64] for f in off[:20] if isinstance(f, dict) and "id" in f]
+            if isinstance(off, list)
+            else []
+        )
+        age = body.get("owner_contact_age_s")
+        peer.owner_contact_age_s = (
+            age if isinstance(age, int) and not isinstance(age, bool) and age >= 0 else None
+        )
 
     # -------------------------------------------------------------- sending
     def _url(self, addr: str) -> str:
@@ -701,13 +723,21 @@ class ControlPlane:
         )
 
     def heartbeat_body(self, via: str) -> dict:
-        return {
+        body = {
             "roles": self.roles,
             "uptime": round(self.uptime(), 1),
             "version": self.version,
             "fleet_hash": self.fleet_hash,
             "via": via,
         } | ({"envelope": ENVELOPE} if self.use_envelope else {})
+        if self.health_extra is not None:
+            try:
+                body |= (
+                    self.health_extra()
+                )  # hold_mode, features_off, owner_contact_age_s (ADR-021)
+            except Exception:  # noqa: BLE001 - a heartbeat is sent even if the extras are not
+                log.warning("control: the health extras could not be read", exc_info=True)
+        return body
 
     def heartbeat_tick(self, probe_all_paths: bool = False) -> None:
         """One heartbeat to every peer, over the first path that works (or over each
@@ -856,6 +886,12 @@ class ControlPlane:
                 details.append(f"clock {peer.skew:+.0f} s off")
             if peer.last_seen:
                 details.append(f"up {human_age(peer.uptime)}")
+            if peer.hold_mode in ("hold", "suspend"):
+                details.append("ON HOLD" if peer.hold_mode == "hold" else "SUSPENDED")
+            if peer.features_off:
+                details.append("off: " + ", ".join(peer.features_off))
+            if peer.owner_contact_age_s is not None:
+                details.append(f"owner last heard {human_age(peer.owner_contact_age_s)} ago")
             if peer.last_seen and self.use_envelope:
                 details.append("envelopes" if self.speaks_envelope(peer) else "legacy messages")
             if details:

@@ -276,10 +276,26 @@ set -euo pipefail
 COMPOSE_DIR="__APP_DIR__"
 STORAGE_MOUNT="__STORAGE_MOUNT__"
 CONTAINERS=(__CONTAINERS__)
-LOG_FILE="/var/log/edge-server-health.log"
+LOG_FILE="${EDGE_HEALTH_LOG:-/var/log/edge-server-health.log}"
+# A stack that needs more than this many restarts in an hour is not being repaired by one more
+RESTART_LIMIT=3
+RESTART_LOG="${EDGE_HEALTH_STATE:-$COMPOSE_DIR/health-restarts}"
 
 log() {
     echo "$(date '+%Y-%m-%d %H:%M:%S') $*" >> "$LOG_FILE"
+}
+
+# Epoch seconds of the stack restarts in the last hour, one per line
+recent_restarts() {
+    local cutoff t
+    cutoff=$(( $(date +%s) - 3600 ))
+    [[ -f "$RESTART_LOG" ]] || return 0
+    while read -r t; do
+        if [[ "$t" =~ ^[0-9]+$ ]] && (( t > cutoff )); then
+            echo "$t"
+        fi
+    done < "$RESTART_LOG"
+    return 0
 }
 
 cd "$COMPOSE_DIR"
@@ -290,6 +306,14 @@ for container in "${CONTAINERS[@]}"; do
     if [[ "$status" == "restarting" ]]; then
         log "Container $container is in a restart loop"
     elif [[ "$status" != "running" ]]; then
+        recent=$(recent_restarts)
+        count=$(printf '%s' "$recent" | grep -c . || true)
+        if (( count >= RESTART_LIMIT )); then
+            log "Container $container is $status - NOT restarting the stack: $count restarts in the last hour (limit $RESTART_LIMIT), it needs a look"
+            exit 0
+        fi
+        { [[ -z "$recent" ]] || printf '%s\n' "$recent"; date +%s; } > "$RESTART_LOG.new"
+        mv "$RESTART_LOG.new" "$RESTART_LOG"
         log "Container $container is $status - restarting stack"
         docker compose up -d --remove-orphans
         exit 0
