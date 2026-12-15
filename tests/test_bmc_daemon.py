@@ -551,6 +551,7 @@ def make_daemon(tmp_path, token="tok", **http):
 
 
 def test_rest_api(tmp_path):
+    pytest.importorskip("aiohttp")
     from aiohttp.test_utils import TestClient, TestServer
 
     d = make_daemon(tmp_path)
@@ -590,6 +591,7 @@ def test_rest_api(tmp_path):
 
 
 def test_rest_read_token_option(tmp_path):
+    pytest.importorskip("aiohttp")
     from aiohttp.test_utils import TestClient, TestServer
 
     d = make_daemon(tmp_path, read_requires_token=True)

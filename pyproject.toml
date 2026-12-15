@@ -44,6 +44,7 @@ dev = [
     "pyyaml>=6.0",  # tests parse the configs the deploy scripts generate
     "jsonschema>=4.0",  # CI checks examples/fleet.*.yaml against examples/fleet.schema.json
     "jinja2>=3.0",  # tests render the Home Assistant templates of ops/heartbeat/ha/
+    "aiohttp>=3.9",  # tests/test_bmc_daemon.py drives the BMC daemon's REST API
 ]
 
 [project.scripts]
