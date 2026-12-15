@@ -1,0 +1,9 @@
+# Runtime. On Raspberry Pi OS install gpiod from apt (python3-libgpiod), not pip:
+#   sudo apt install python3-libgpiod python3-yaml python3-aiohttp python3-paho-mqtt
+# (Bookworm ships libgpiod 1.6 and Trixie 2.x; the daemon supports both.)
+PyYAML>=6.0
+aiohttp>=3.9
+paho-mqtt>=1.6        # 1.x and 2.x both work
+# gpiod>=1.5           # libgpiod python bindings; apt package preferred on the Pi
+# Tests only:
+# pytest

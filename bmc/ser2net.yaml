@@ -1,0 +1,22 @@
+%YAML 1.1
+---
+# /etc/ser2net.yaml  (ser2net 4.x, Debian/Raspberry Pi OS: sudo apt install ser2net)
+#
+# Serial-over-LAN for ONE host through a USB-to-serial adapter wired to the host's
+# serial header (null-modem: adapter TX -> host RX, adapter RX -> host TX, GND-GND, 3.3V or RS-232
+# levels must match the host port!).
+#
+# SECURITY: this is a raw, unauthenticated root-console path. It listens on localhost only.
+# Reach it with an SSH tunnel:   ssh -L 2000:127.0.0.1:2000 pi@bmc    then   nc 127.0.0.1 2000
+# If you really want it on the LAN, put the Pi's management address in the accepter, e.g.
+# "tcp,203.0.113.50,2000", and keep that network trusted.
+
+connection: &nas
+  accepter: tcp,127.0.0.1,2000
+  enable: on
+  options:
+    kickolduser: true        # a new session replaces an old one
+  connector: serialdev,/dev/serial/by-id/usb-REPLACE_WITH_YOUR_ADAPTER-if00-port0,115200n81,local
+  # The by-id path stays stable across reboots and port changes. List yours: ls -l /dev/serial/by-id/
+
+# More hosts: copy the block, use accepter tcp,127.0.0.1,2001 and a second adapter.

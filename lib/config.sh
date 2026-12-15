@@ -216,3 +216,19 @@ VICTRON_UNINSTALL="${VICTRON_UNINSTALL:-}"
 RENOGY_UNINSTALL="${RENOGY_UNINSTALL:-}"
 NUT_POWER_UNINSTALL="${NUT_POWER_UNINSTALL:-}"
 REMOVE_ADDON_CONFIG="${REMOVE_ADDON_CONFIG:-}"
+
+# DIY BMC appliance (lib/bmc.sh, bmc/README.md). DEPLOY_PROFILE=bmc deploys only that, on a Raspberry
+# Pi: no Frigate, Docker or bot. The default profile, full, is everything else and is unchanged.
+DEPLOY_PROFILE_GIVEN="${DEPLOY_PROFILE:+yes}"  # set by the caller, not just the default
+DEPLOY_PROFILE="${DEPLOY_PROFILE:-full}"
+BMC_CONFIG_FILE="${BMC_CONFIG_FILE:-}"
+BMC_API_TOKEN="${BMC_API_TOKEN:-}"        # secrets: never saved in deploy.env
+BMC_MQTT_PASSWORD="${BMC_MQTT_PASSWORD:-}"
+BMC_HW_WATCHDOG="${BMC_HW_WATCHDOG:-true}"
+BMC_SER2NET="${BMC_SER2NET:-false}"
+BMC_SERIAL_DEVICE="${BMC_SERIAL_DEVICE:-}"
+BMC_SERIAL_LISTEN="${BMC_SERIAL_LISTEN:-127.0.0.1}"
+BMC_VERIFY_TIMEOUT="${BMC_VERIFY_TIMEOUT:-60}"
+BMC_USER="diy-bmc"
+BMC_ETC_DIR="${BMC_ETC_DIR:-/etc/diy-bmc}"   # overridable for tests
+BMC_OPT_DIR="${BMC_OPT_DIR:-/opt/diy-bmc}"

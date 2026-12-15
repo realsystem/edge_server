@@ -57,7 +57,7 @@ py-modules = ["bootstrap", "config", "progress", "secret_store", "services", "sn
 testpaths = ["tests"]
 # Tests import the flat modules in src/ directly; this makes them work without
 # an editable install (e.g. plain `pytest` from a fresh checkout).
-pythonpath = ["src", "tools"]
+pythonpath = ["src", "tools", "bmc"]
 python_files = ["test_*.py"]
 python_functions = ["test_*"]
 addopts = "-v --tb=short"
@@ -82,7 +82,7 @@ target-version = ["py310"]
 
 [tool.ruff]
 line-length = 100
-src = [".", "src", "tools"]
+src = [".", "src", "tools", "bmc"]
 target-version = "py310"
 
 [tool.ruff.lint]

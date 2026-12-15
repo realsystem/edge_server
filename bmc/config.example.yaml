@@ -1,0 +1,96 @@
+# diy-bmc configuration. The deploy script installs your copy as /etc/diy-bmc/config.yaml
+# (root:diy-bmc, mode 640):  sudo ./deploy-edge-server.sh --bmc-config my-bmc.yaml
+# Start with dry_run: true. Nothing below touches GPIO or sends packets until you set it to false.
+# Secrets are NOT written here. They live in their own files, which the deploy creates:
+#   /etc/diy-bmc/api-token       the REST API bearer token (generated if you do not supply one)
+#   /etc/diy-bmc/mqtt-password   the MQTT password (BMC_MQTT_PASSWORD or asked for)
+
+node_id: bmc1              # short id for this Pi, used in MQTT topics. a-z, 0-9, _
+dry_run: true              # true: log every GPIO pulse / WoL packet / escalation instead of doing it
+state_file: /var/lib/diy-bmc/state.json
+log_level: INFO
+
+gpio:
+  chip: auto               # auto finds the header chip (Pi 0-4: pinctrl-bcm*, Pi 5: pinctrl-rp1)
+                           # or give a path such as /dev/gpiochip0
+  dry_run_led: always_on   # dry-run only: always_on (like a hung host, exercises hard recovery),
+                           # always_off (like a powered-off host) or follow_host
+
+http:
+  enabled: true
+  host: 0.0.0.0
+  port: 8080
+  # Required for every POST (and for GET /api/status unless read_requires_token is true).
+  # The token is read from api-token next to this file (api_token_file: to change the path).
+  read_requires_token: false
+  allow_unauthenticated: false   # only for a bench on an isolated network
+
+mqtt:
+  enabled: false           # true once the broker below exists
+  host: mqtt.example.com       # your broker, e.g. the Mosquitto add-on on HAOS
+  port: 1883
+  username: diy-bmc
+  # password is read from mqtt-password next to this file (password_file: to change the path)
+  tls: false
+  discovery_prefix: homeassistant
+
+hosts:
+  # --- Full ATX host: power switch, reset switch and power LED sensing ---------------------
+  - id: nas                 # a-z, 0-9, _ ; used in topics and URLs
+    name: NAS
+    address: 203.0.113.20   # IP or DNS name used for ping / TCP checks
+    mac: "aa:bb:cc:dd:ee:ff"   # needed for wol; optional otherwise
+    check:
+      interval_sec: 60
+      max_failures: 3
+      ping: true
+      tcp_port: 22          # optional; omit to check only ping
+      mode: all             # all: every enabled check must pass; any: one is enough
+      timeout_sec: 3
+    recovery:
+      boot_grace_sec: 300
+      power_on_delay_sec: 5   # pause between "host shut down" and the power-on pulse
+      graceful_timeout_sec: 90
+      backoff_sec: [300, 900, 1800, 3600, 21600]   # 5m 15m 30m 1h 6h (last value repeats)
+      auto_maintenance_on_manual_off: true         # a graceful toggle from HA/API while the host
+                                                   # is up turns the watchdog off, so a deliberate
+                                                   # shutdown is not undone
+    power:
+      backend: atx_gpio
+      pwr_sw_gpio: 17       # BCM numbers. Avoid GPIO0-8: they are pulled UP at reset.
+      rst_sw_gpio: 27       # optional
+      pwr_led_gpio: 22      # optional but strongly recommended
+      # active_low flags are for the logical meaning, not the optocoupler (see README):
+      pwr_sw_active_low: false
+      rst_sw_active_low: false
+      pwr_led_active_low: true     # PC817 pulls the pin low when the host LED is lit
+      pwr_led_pull: up             # internal pull-up on the sense pin
+      pulse_ms: 300
+      hard_hold_ms: 5000
+      hard_pause_ms: 5000
+      led_debounce_ms: 1000
+
+  # --- Mini PC without ATX headers: NC relay in the DC/AC feed -------------------------------
+  - id: minipc
+    name: Mini PC
+    address: minipc.local
+    check:
+      tcp_port: 22
+      ping: true
+    power:
+      backend: relay_nc
+      relay_gpio: 23
+      relay_active_low: false      # many relay boards are active-low: set true
+      relay_off_sec: 15            # 15-20 s. BIOS must have "Restore on AC Power Loss = Power On"
+
+  # --- Wake-on-LAN only: can wake an off host but cannot force anything --------------------
+  - id: lab
+    name: Lab box
+    address: 203.0.113.30
+    mac: "11:22:33:44:55:66"
+    check:
+      ping: true
+    power:
+      backend: wol
+      wol_broadcast: 203.0.113.255
+      wol_port: 9
