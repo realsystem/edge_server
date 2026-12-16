@@ -3,11 +3,17 @@
 # Start with dry_run: true. Nothing below touches GPIO or sends packets until you set it to false.
 # Secrets are NOT written here. They live in their own files, which the deploy creates:
 #   /etc/diy-bmc/api-token       the REST API bearer token (generated if you do not supply one)
+#   /etc/diy-bmc/read-token      a read-only token (generated)
 #   /etc/diy-bmc/mqtt-password   the MQTT password (BMC_MQTT_PASSWORD or asked for)
 
 node_id: bmc1              # short id for this Pi, used in MQTT topics. a-z, 0-9, _
 dry_run: true              # true: log every GPIO pulse / WoL packet / escalation instead of doing it
 state_file: /var/lib/diy-bmc/state.json
+audit_file: /var/lib/diy-bmc/audit.jsonl   # append-only record of every power action (never holds secrets)
+
+limits:                    # manual power actions per host (API and MQTT); automatic recovery has its own back-off
+  manual_actions: 3
+  window_sec: 600
 log_level: INFO
 
 gpio:
@@ -22,6 +28,8 @@ http:
   port: 8080
   # Required for every POST (and for GET /api/status unless read_requires_token is true).
   # The token is read from api-token next to this file (api_token_file: to change the path).
+  # A second token, read-token next to this file (read_token_file: to change the path), can only read:
+  # status and GET /api/audit. It is optional and must differ from the api token.
   read_requires_token: false
   allow_unauthenticated: false   # only for a bench on an isolated network
 

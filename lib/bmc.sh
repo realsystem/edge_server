@@ -23,6 +23,7 @@
 BMC_CHANGED=false          # the daemon, its unit or its config changed: restart
 BMC_REBOOT_NEEDED=false    # a boot setting was added: the hardware watchdog needs one reboot
 BMC_TOKEN_GENERATED=""     # a token made by this run, for the summary
+BMC_READ_TOKEN_GENERATED=""  # the read-only token, if this run made it
 BMC_SOURCE=""              # the config.yaml to install
 BMC_HTTP_ENABLED=false BMC_HTTP_PORT=8080 BMC_MQTT_AUTH=false BMC_DRY_RUN=true
 
@@ -232,6 +233,15 @@ bmc_install_secrets() {
         info "Made a new API token (shown at the end, stored in $token)"
     fi
     bmc_protect "$token" 640
+    # A second token that can only read (status, audit): for dashboards and people who must not
+    # be able to power-cycle a host. Never replaced once it exists.
+    local rtoken="$BMC_ETC_DIR/read-token"
+    if [[ ! -s "$rtoken" ]]; then
+        BMC_READ_TOKEN_GENERATED=$(head -c 32 /dev/urandom | base64 | tr '+/' '-_' | tr -d '=\n')
+        bmc_write_secret "$rtoken" "$BMC_READ_TOKEN_GENERATED"
+        info "Made a read-only API token (shown at the end, stored in $rtoken)"
+    fi
+    bmc_protect "$rtoken" 640
     if [[ -n "$BMC_MQTT_PASSWORD" ]]; then
         current=$(cat "$pw" 2> /dev/null || true)
         [[ "$current" == "$BMC_MQTT_PASSWORD" ]] || bmc_write_secret "$pw" "$BMC_MQTT_PASSWORD"
@@ -387,6 +397,20 @@ bmc_summary() {
     if [[ -n "$BMC_TOKEN_GENERATED" ]]; then
         echo
         echo "  API token (shown once; also in $BMC_ETC_DIR/api-token): $BMC_TOKEN_GENERATED"
+        echo "               This one can power-cycle hosts and hold the node."
+    fi
+    if [[ -n "$BMC_READ_TOKEN_GENERATED" ]]; then
+        echo
+        echo "  Read-only token (shown once; also in $BMC_ETC_DIR/read-token): $BMC_READ_TOKEN_GENERATED"
+        echo "               Status and the audit log only (GET /api/audit)."
+    fi
+    echo
+    echo "  Audit log:   /var/lib/diy-bmc/audit.jsonl (every power action, who asked, how it ended)"
+    echo "  Hold:        curl -H 'Authorization: Bearer <token>' -d '{\"hold\":true}' http://${ip_addr:-<this-pi>}:${BMC_HTTP_PORT}/api/hold"
+    if [[ "$HEARTBEAT" != "true" ]]; then
+        echo
+        echo "  WARNING:     Nothing watches this BMC. If it dies, nobody is told. Set HEARTBEAT=true and"
+        echo "               HEARTBEAT_URL_FILE=<file> (see lib/heartbeat.sh) and deploy again."
     fi
     if [[ "$BMC_REBOOT_NEEDED" == "true" ]]; then
         echo

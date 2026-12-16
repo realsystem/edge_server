@@ -23,6 +23,7 @@ import json
 import logging
 import os
 import re
+import secrets
 import signal
 import socket
 import sys
@@ -38,7 +39,11 @@ __version__ = "1.0.0"
 log = logging.getLogger("diy-bmc")
 
 DEFAULT_SECRET_DIR = "/etc/diy-bmc"  # a config in another folder looks for its secrets there
-SECRET_FILES = {"http": "api-token", "mqtt": "mqtt-password"}  # file names, next to the config
+SECRET_FILES = {
+    "http": "api-token",
+    "read": "read-token",
+    "mqtt": "mqtt-password",
+}  # file names, next to the config
 ID_RE = re.compile(r"^[a-z0-9_]{1,32}$")
 ADDR_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._:-]{0,252}$")  # never starts with "-"
 MAC_RE = re.compile(r"^([0-9a-fA-F]{2}[:-]){5}[0-9a-fA-F]{2}$")
@@ -54,6 +59,18 @@ class Busy(RuntimeError):
 
 class Unsupported(RuntimeError):
     """The host's power backend cannot do this."""
+
+
+class Held(RuntimeError):
+    """The node is on hold: nothing actuates until it is released."""
+
+
+class RateLimited(RuntimeError):
+    """Too many manual power actions on this host in the window."""
+
+
+class AuditUnavailable(RuntimeError):
+    """The audit log cannot be written, so a manual action is refused."""
 
 
 # --------------------------------------------------------------------------------------
@@ -128,6 +145,7 @@ class HttpConfig:
     host: str = "127.0.0.1"
     port: int = 8080
     api_token: str | None = None
+    read_token: str | None = None
     read_requires_token: bool = False
     allow_unauthenticated: bool = False
 
@@ -140,6 +158,9 @@ class Config:
     log_level: str
     gpio_chip: str
     dry_run_led: str
+    audit_file: str
+    manual_limit: int
+    manual_window_sec: float
     http: HttpConfig
     mqtt: MqttConfig
     hosts: list[HostConfig]
@@ -283,9 +304,12 @@ def parse_config(
         host=str(h.get("host", "127.0.0.1")),
         port=int(_num(h, "port", 8080, 1, 65535, "http")),
         api_token=h.get("api_token") or None,
+        read_token=h.get("read_token") or None,
         read_requires_token=_bool(h, "read_requires_token", False, "http"),
         allow_unauthenticated=_bool(h, "allow_unauthenticated", False, "http"),
     )
+    if http.api_token is not None and http.api_token == http.read_token:
+        raise ConfigError("http.read_token must differ from http.api_token")
     if http.api_token in ("CHANGE-ME", "changeme"):
         raise ConfigError("http.api_token is still the example value; set a real token")
     if http.api_token is None and read_secrets:
@@ -294,6 +318,12 @@ def parse_config(
             str(h.get("api_token_file", os.path.join(secret_dir, SECRET_FILES["http"]))),
             "http.api_token_file",
             explicit,
+        )
+    if http.read_token is None and read_secrets:
+        http.read_token = read_secret(
+            str(h.get("read_token_file", os.path.join(secret_dir, SECRET_FILES["read"]))),
+            "http.read_token_file",
+            "read_token_file" in h,
         )
     m = raw.get("mqtt") or {}
     mq = MqttConfig(
@@ -337,8 +367,12 @@ def parse_config(
     g = raw.get("gpio") or {}
     if g.get("dry_run_led", "always_on") not in ("always_on", "always_off", "follow_host"):
         raise ConfigError("gpio.dry_run_led must be always_on, always_off or follow_host")
+    lim = raw.get("limits") or {}
     return Config(
         node_id=node,
+        audit_file=str(raw.get("audit_file", "/var/lib/diy-bmc/audit.jsonl")),
+        manual_limit=int(_num(lim, "manual_actions", 3, 1, 100, "limits")),
+        manual_window_sec=float(_num(lim, "window_sec", 600, 1, 86400, "limits")),
         dry_run=dry,
         state_file=str(raw.get("state_file", "/var/lib/diy-bmc/state.json")),
         log_level=str(raw.get("log_level", "INFO")).upper(),
@@ -795,7 +829,7 @@ async def _tcp(address: str, port: int, timeout: float) -> bool:
 # Persistent state
 # --------------------------------------------------------------------------------------
 class StateStore:
-    """watchdog_enabled and reboot_count per host. Unreadable file => fail closed (MAINTENANCE)."""
+    """hold, and watchdog_enabled and reboot_count per host. Unreadable file => the node is on hold."""
 
     def __init__(self, path: str) -> None:
         self.path = Path(path)
@@ -817,13 +851,13 @@ class StateStore:
             with contextlib.suppress(OSError):
                 os.replace(self.path, kept)
             self.problem = f"state file unreadable ({type(e).__name__}); kept as {kept.name}"
-            log.error(
-                "%s. All hosts start in MAINTENANCE until you re-enable each watchdog.",
-                self.problem,
-            )
+            log.error("%s. The node starts on hold until you release it.", self.problem)
 
     def host(self, hid: str) -> dict[str, Any]:
         return self.data.setdefault(hid, {})
+
+    def node(self) -> dict[str, Any]:
+        return self.data.setdefault("@node", {})  # "@" cannot be a host id
 
     def save(self) -> None:
         try:
@@ -836,6 +870,105 @@ class StateStore:
             os.replace(tmp, self.path)
         except OSError:
             log.exception("could not save %s", self.path)
+
+
+# --------------------------------------------------------------------------------------
+# Audit log and node-wide control
+# --------------------------------------------------------------------------------------
+class AuditLog:
+    """Append-only JSON lines: who asked for what, what was done, how it ended.
+
+    One correlation id ties the request, the pulse and the outcome of a recovery together. The
+    file is never rewritten; at the size limit it moves to <name>.1 (one generation).
+    """
+
+    MAX_BYTES = 5 * 1024 * 1024
+
+    def __init__(self, path: str | None) -> None:
+        self.path = Path(path) if path else None
+        self.problem: str | None = None
+        if self.path is not None:
+            try:
+                self.path.parent.mkdir(parents=True, exist_ok=True)
+                with open(self.path, "a", encoding="utf-8"):
+                    pass
+            except OSError as e:
+                self.problem = f"audit log not writable ({e.strerror})"
+                log.error("%s: %s", self.problem, self.path)
+
+    def write(self, **fields: Any) -> bool:
+        if self.path is None:
+            return True
+        rec = {"t": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime())}
+        rec.update({k: v for k, v in fields.items() if v is not None and v != ""})
+        try:
+            if self.path.exists() and self.path.stat().st_size > self.MAX_BYTES:
+                os.replace(self.path, self.path.with_name(self.path.name + ".1"))
+            with open(self.path, "a", encoding="utf-8") as f:
+                f.write(json.dumps(rec, separators=(",", ":")) + "\n")
+                f.flush()
+                os.fsync(f.fileno())
+        except OSError as e:
+            if self.problem is None:
+                log.error("audit log not writable: %s", e)
+            self.problem = f"audit log not writable ({e.strerror})"
+            return False
+        self.problem = None
+        return True
+
+    def tail(self, n: int = 50) -> list[dict[str, Any]]:
+        if self.path is None:
+            return []
+        try:
+            lines = self.path.read_text(encoding="utf-8", errors="replace").splitlines()
+        except OSError:
+            return []
+        out: list[dict[str, Any]] = []
+        for line in lines[-max(1, n) :]:
+            try:
+                rec = json.loads(line)
+            except ValueError:
+                continue  # a torn line is skipped, never repaired
+            if isinstance(rec, dict):
+                out.append(rec)
+        return out
+
+
+class Node:
+    """What is shared by every host on this appliance: the hold, the audit log, the limits."""
+
+    def __init__(
+        self,
+        store: StateStore,
+        audit: AuditLog,
+        manual_limit: int = 3,
+        manual_window_sec: float = 600.0,
+        dry_run: bool = False,
+    ) -> None:
+        self.store, self.audit, self.dry_run = store, audit, dry_run
+        self.manual_limit, self.manual_window_sec = manual_limit, manual_window_sec
+        self.on_change: Callable[[], None] = lambda: None
+        # A hold is a restriction, so an unreadable state file means hold (never fail open).
+        self.hold = bool(store.node().get("hold", False)) or store.problem is not None
+        self.extra_problems: Callable[[], list[str]] = list
+
+    def set_hold(self, hold: bool, actor: str) -> None:
+        if hold == self.hold:
+            return
+        self.hold = hold
+        self.store.node()["hold"] = hold
+        self.store.save()
+        self.audit.write(action="hold", phase="done", actor=actor, detail="on" if hold else "off")
+        log.warning("node hold %s by %s", "ON" if hold else "released", actor)
+        self.on_change()
+
+    def problems(self) -> list[str]:
+        out = []
+        if self.store.problem:
+            out.append(self.store.problem)
+        if self.audit.problem:
+            out.append(self.audit.problem)
+        return out + self.extra_problems()
 
 
 # --------------------------------------------------------------------------------------
@@ -852,17 +985,16 @@ class HostController:
         store: StateStore,
         health_fn: HealthFn = check_host,
         on_change: Callable[[HostController], None] | None = None,
+        node: Node | None = None,
     ) -> None:
         self.cfg = cfg
         self.backend = backend
         self.store = store
+        self.node = node or Node(store, AuditLog(None))
         self.health_fn = health_fn
         self.on_change = on_change or (lambda _c: None)
         saved = store.host(cfg.id)
-        if store.problem:
-            self.watchdog_enabled = False
-        else:
-            self.watchdog_enabled = bool(saved.get("watchdog_enabled", cfg.watchdog_enabled))
+        self.watchdog_enabled = bool(saved.get("watchdog_enabled", cfg.watchdog_enabled))
         self.reboot_count = int(saved.get("reboot_count", 0))
         self.state = State.MAINTENANCE if not self.watchdog_enabled else State.BOOT_GRACE
         self.reachable: bool | None = None
@@ -878,6 +1010,59 @@ class HostController:
         self._wake = asyncio.Event()
         self._lock = asyncio.Lock()
         self._force: State | None = None
+        self._cycle: str | None = None  # correlation id of the recovery or action in progress
+        self._manual_times: deque[float] = deque()
+        self._hold_noted = False
+
+    # -- audit and guards ------------------------------------------------------------
+    def _audit(
+        self, action: str, phase: str, actor: str, detail: str = "", ok: bool | None = None
+    ) -> bool:
+        return self.node.audit.write(
+            id=self._cycle,
+            host=self.cfg.id,
+            action=action,
+            phase=phase,
+            actor=actor,
+            detail=detail,
+            ok=ok,
+            dry_run=True if self.node.dry_run else None,
+        )
+
+    async def _act(
+        self, name: str, fn: Callable[[], Awaitable[None]], actor: str, strict: bool = False
+    ) -> None:
+        """Run one actuation: refused on hold, written before and after, never silent."""
+        if self.node.hold:
+            raise Held("the node is on hold")
+        if not self._audit(name, "request", actor) and strict:
+            raise AuditUnavailable(f"audit log not writable, refusing {name}")
+        try:
+            await fn()
+        except Exception as e:
+            self._audit(name, "failed", actor, detail=f"{type(e).__name__}: {e}"[:200])
+            raise
+        self._audit(name, "done", actor)
+
+    def _guard_manual(self, name: str, actor: str) -> None:
+        refusal: Exception | None = None
+        now = time.monotonic()
+        while self._manual_times and now - self._manual_times[0] > self.node.manual_window_sec:
+            self._manual_times.popleft()
+        if self.node.hold:
+            refusal = Held("the node is on hold: release it first")
+        elif len(self._manual_times) >= self.node.manual_limit:
+            refusal = RateLimited(
+                f"{self.node.manual_limit} manual power actions in {self.node.manual_window_sec:g}s"
+                " is the limit for this host"
+            )
+        if refusal is not None:
+            self._cycle = secrets.token_hex(6)
+            self._audit(name, "refused", actor, detail=str(refusal))
+            self._cycle = None
+            raise refusal
+        self._manual_times.append(now)
+        self._cycle = secrets.token_hex(6)
 
     # -- helpers ---------------------------------------------------------------------
     def event(self, msg: str, level: int = logging.INFO) -> None:
@@ -949,6 +1134,7 @@ class HostController:
             "power": b.power_state(),
             "watchdog_enabled": self.watchdog_enabled,
             "reboot_count": self.reboot_count,
+            "held": self.node.hold,
             "consecutive_failures": self.failures,
             "recovery_attempts": self.attempts,
             "grace_remaining_sec": round(left),
@@ -977,6 +1163,11 @@ class HostController:
                 await self._step()
             except asyncio.CancelledError:
                 raise
+            except Held:
+                self.event("recovery stopped: the node is on hold", logging.WARNING)
+                self._cycle = None
+                self._set(State.MONITORING, "node on hold")
+                await self._sleep(self.cfg.check_interval_sec)
             except Exception:
                 log.exception("%s: state machine error", self.cfg.id)
                 await self._sleep(5)
@@ -1023,6 +1214,9 @@ class HostController:
 
     def _finish_grace(self, ok: bool, why: str) -> None:
         was_post = self.state == State.POST_REBOOT_GRACE
+        if was_post and self._cycle is not None:
+            self._audit("recover", "outcome", "auto", detail="host is back" if ok else why, ok=ok)
+            self._cycle = None
         if ok:
             self.attempts = 0
             self.failures = 0
@@ -1043,10 +1237,17 @@ class HostController:
         elif self.failures >= self.cfg.max_failures:
             if not self.watchdog_enabled:
                 self._set(State.MAINTENANCE)
+            elif self.node.hold:
+                if not self._hold_noted:
+                    self._hold_noted = True
+                    self.event("recovery suppressed: the node is on hold", logging.WARNING)
             else:
+                self._hold_noted = False
                 self.event(
                     f"{self.failures} consecutive failed checks, starting recovery", logging.WARNING
                 )
+                self._cycle = secrets.token_hex(6)
+                self._audit("recover", "request", "auto", detail=f"{self.failures} failed checks")
                 self._set(State.GRACEFUL_RECOVERY)
                 return
         await self._sleep(self.cfg.check_interval_sec)
@@ -1086,7 +1287,7 @@ class HostController:
                 if state is False:
                     # Host is powered off and the watchdog is on: that is an unintended outage.
                     self.event("power LED is off: powering the host on", logging.WARNING)
-                    await b.power_on()
+                    await self._act("power_on", b.power_on, "auto")
                     self.reboot_count += 1
                     self._persist()
                     self._grace(State.POST_REBOOT_GRACE, c.boot_grace_sec, "power on sent")
@@ -1099,13 +1300,13 @@ class HostController:
                         "sending Wake-on-LAN (this backend cannot do anything else)",
                         logging.WARNING,
                     )
-                    await b.wol()
+                    await self._act("wol", b.wol, "auto")
                     self.reboot_count += 1
                     self._persist()
                     self._grace(State.POST_REBOOT_GRACE, c.boot_grace_sec, "wol sent")
                     return
                 self.event("graceful recovery: ACPI power-button press", logging.WARNING)
-                await b.graceful()
+                await self._act("graceful", b.graceful, "auto")
             except Unsupported as e:
                 self.event(str(e), logging.ERROR)
                 self._enter_backoff()
@@ -1122,6 +1323,8 @@ class HostController:
                 break
             if (await self._check()) and self.ok_streak >= 2:
                 self.event("host answered again after the power-button press; no reboot needed")
+                self._audit("recover", "outcome", "auto", detail="host answered again", ok=True)
+                self._cycle = None
                 self.attempts = 0
                 self._set(State.MONITORING, "recovered")
                 return
@@ -1129,7 +1332,7 @@ class HostController:
             self.event("host shut down gracefully; powering it back on")
             await self._sleep(c.power_on_delay_sec)
             async with self._lock:
-                await b.power_on()
+                await self._act("power_on", b.power_on, "auto")
             self.reboot_count += 1
             self._persist()
             self._grace(State.POST_REBOOT_GRACE, c.boot_grace_sec, "power on sent")
@@ -1144,7 +1347,7 @@ class HostController:
         async with self._lock:
             try:
                 self.event("hard recovery: forced power cycle", logging.WARNING)
-                await b.hard()
+                await self._act("hard", b.hard, "auto")
             except Unsupported as e:
                 self.event(f"{e}; waiting for backoff", logging.ERROR)
                 self._enter_backoff()
@@ -1158,37 +1361,40 @@ class HostController:
         if self._lock.locked():
             raise Busy(f"{self.cfg.id}: another power action is running")
 
-    async def manual_graceful(self) -> str:
+    async def manual_graceful(self, actor: str = "api") -> str:
         self._begin_manual()
+        self._guard_manual("graceful", actor)
         b = self.backend
         async with self._lock:
             was_up = bool(self.reachable)
-            state = b.power_state()
-            if state is False:
+            if b.power_state() is False:
                 self.event("manual: power-on pulse")
-                await b.power_on()
+                await self._act("power_on", b.power_on, actor, strict=True)
                 self._after_manual_start(count=True)
                 return "power-on pulse sent"
             self.event("manual: graceful power toggle")
-            await b.graceful()
+            await self._act("graceful", b.graceful, actor, strict=True)
             if was_up and self.cfg.auto_maintenance_on_manual_off:
                 self._set_watchdog(False, "manual shutdown requested")
+                self._cycle = None
                 return "graceful shutdown requested; watchdog switched to maintenance"
             return "power-button pulse sent"
 
-    async def manual_hard(self) -> str:
+    async def manual_hard(self, actor: str = "api") -> str:
         self._begin_manual()
+        self._guard_manual("hard", actor)
         async with self._lock:
             self.event("manual: hard power cycle", logging.WARNING)
-            await self.backend.hard()
+            await self._act("hard", self.backend.hard, actor, strict=True)
         self._after_manual_start(count=True)
         return "hard power cycle done"
 
-    async def manual_wol(self) -> str:
+    async def manual_wol(self, actor: str = "api") -> str:
         self._begin_manual()
+        self._guard_manual("wol", actor)
         async with self._lock:
             self.event("manual: Wake-on-LAN")
-            await self.backend.wol()
+            await self._act("wol", self.backend.wol, actor, strict=True)
         self._after_manual_start(count=False)
         return "magic packet sent"
 
@@ -1211,6 +1417,8 @@ class HostController:
 
     def set_watchdog(self, enabled: bool, why: str = "command") -> None:
         if enabled != self.watchdog_enabled:
+            self._cycle = None
+            self._audit("watchdog", "done", why, detail="enabled" if enabled else "disabled")
             self._set_watchdog(enabled, why)
 
 
@@ -1360,6 +1568,57 @@ def build_discovery(cfg: MqttConfig, node: str, h: HostConfig) -> list[tuple[str
     return out
 
 
+def build_node_discovery(cfg: MqttConfig, node: str) -> list[tuple[str, dict[str, Any]]]:
+    """The appliance itself: the hold switch and a count of what needs attention."""
+    base = f"diy-bmc/{node}"
+    uid = f"diybmc_{node}_node"
+    common = {
+        "availability_topic": f"{base}/availability",
+        "device": {
+            "identifiers": [uid],
+            "name": f"diy-bmc {node}",
+            "manufacturer": "DIY",
+            "model": "diy-bmc",
+            "sw_version": __version__,
+        },
+    }
+    out = []
+    for comp, obj, body in (
+        (
+            "switch",
+            "hold",
+            {
+                "name": "Hold all power actions",
+                "state_topic": f"{base}/state",
+                "command_topic": f"{base}/cmd/hold",
+                "value_template": "{{ value_json.hold }}",
+                "payload_on": "ON",
+                "payload_off": "OFF",
+                "state_on": "ON",
+                "state_off": "OFF",
+                "retain": False,
+                "icon": "mdi:hand-back-right",
+            },
+        ),
+        (
+            "sensor",
+            "problems",
+            {
+                "name": "Problems",
+                "state_topic": f"{base}/state",
+                "value_template": "{{ value_json.problems }}",
+                "json_attributes_topic": f"{base}/state",
+                "json_attributes_template": "{{ {'text': value_json.problems_text} | tojson }}",
+                "entity_category": "diagnostic",
+                "icon": "mdi:alert-circle-outline",
+            },
+        ),
+    ):
+        body = {**common, "unique_id": f"{uid}_{obj}", "object_id": f"{uid}_{obj}", **body}
+        out.append((f"{cfg.discovery_prefix}/{comp}/{uid}/{obj}/config", body))
+    return out
+
+
 class MqttBridge:
     def __init__(
         self,
@@ -1367,10 +1626,12 @@ class MqttBridge:
         node: str,
         controllers: dict[str, HostController],
         loop: asyncio.AbstractEventLoop,
+        control: Node | None = None,
     ) -> None:
         import paho.mqtt.client as mqtt
 
         self.cfg, self.node, self.ctrls, self.loop = cfg, node, controllers, loop
+        self.control = control
         self.base = f"diy-bmc/{node}"
         self.connected = False
         try:
@@ -1414,6 +1675,7 @@ class MqttBridge:
         client.publish(f"{self.base}/availability", "online", retain=True)
         for c in self.ctrls.values():
             self.publish_state(c)
+        self.publish_node_state()
 
     def _on_disconnect(self, *_a: Any) -> None:
         self.connected = False
@@ -1426,11 +1688,16 @@ class MqttBridge:
                 self.publish_discovery()
                 for c in self.ctrls.values():
                     self.publish_state(c)
+                self.publish_node_state()
             return
         if msg.retain:
             log.warning("ignoring retained command on %s", topic)
             return
         parts = topic.split("/")
+        if parts == ["diy-bmc", self.node, "cmd", "hold"] and self.control is not None:
+            if payload in ("ON", "OFF"):
+                self.loop.call_soon_threadsafe(self.control.set_hold, payload == "ON", "mqtt")
+            return
         if len(parts) != 5 or parts[:2] != ["diy-bmc", self.node] or parts[3] != "cmd":
             return
         ctrl = self.ctrls.get(parts[2])
@@ -1443,19 +1710,21 @@ class MqttBridge:
             if name == "watchdog" and payload in ("ON", "OFF"):
                 ctrl.set_watchdog(payload == "ON", "mqtt")
             elif payload == "PRESS" and name == "graceful":
-                await ctrl.manual_graceful()
+                await ctrl.manual_graceful("mqtt")
             elif payload == "PRESS" and name == "hard":
-                await ctrl.manual_hard()
+                await ctrl.manual_hard("mqtt")
             elif payload == "PRESS" and name == "wol":
-                await ctrl.manual_wol()
+                await ctrl.manual_wol("mqtt")
             else:
                 log.warning("%s: ignoring MQTT command %s=%r", ctrl.cfg.id, name, payload)
-        except (Busy, Unsupported) as e:
+        except (Busy, Unsupported, Held, RateLimited, AuditUnavailable) as e:
             log.warning("%s: MQTT command %s refused: %s", ctrl.cfg.id, name, e)
         except Exception:
             log.exception("%s: MQTT command %s failed", ctrl.cfg.id, name)
 
     def publish_discovery(self) -> None:
+        for topic, body in build_node_discovery(self.cfg, self.node):
+            self.client.publish(topic, json.dumps(body), retain=True)
         for c in self.ctrls.values():
             for topic, body in build_discovery(self.cfg, self.node, c.cfg):
                 self.client.publish(topic, json.dumps(body), retain=True)
@@ -1466,8 +1735,19 @@ class MqttBridge:
                 f"{self.base}/{c.cfg.id}/state", json.dumps(state_payload(c)), retain=True
             )
 
+    def publish_node_state(self) -> None:
+        if self.connected and self.control is not None:
+            problems = self.control.problems()
+            body = {
+                "hold": "ON" if self.control.hold else "OFF",
+                "problems": len(problems),
+                "problems_text": ("; ".join(problems) or "none")[:250],
+            }
+            self.client.publish(f"{self.base}/state", json.dumps(body), retain=True)
+
     def notify(self, c: HostController) -> None:  # on_change hook, runs on the loop thread
         self.publish_state(c)
+        self.publish_node_state()
 
 
 # --------------------------------------------------------------------------------------
@@ -1499,14 +1779,24 @@ def build_app(daemon: Daemon) -> Any:
 
     cfg = daemon.cfg.http
 
-    def authed(request: Any) -> bool:
-        if not cfg.api_token:
-            return True
-        got = request.headers.get("Authorization", "")
-        want = f"Bearer {cfg.api_token}"
-        return hmac.compare_digest(got.encode(), want.encode())
+    def scope(request: Any) -> str | None:
+        """operate (api_token), read (read_token), or None. No token configured: operate."""
+        if not cfg.api_token and not cfg.read_token:
+            return "operate"
+        got = request.headers.get("Authorization", "").encode()
+        if cfg.api_token and hmac.compare_digest(got, f"Bearer {cfg.api_token}".encode()):
+            return "operate"
+        if cfg.read_token and hmac.compare_digest(got, f"Bearer {cfg.read_token}".encode()):
+            return "read"
+        return None
 
-    def deny() -> Any:
+    def denied(request: Any, need: str) -> Any:
+        """None when allowed, else the error response. need: 'read' or 'operate'."""
+        got = scope(request)
+        if got == "operate" or (got == "read" and need == "read"):
+            return None
+        if got == "read":
+            return web.json_response({"error": "this token can only read"}, status=403)
         return web.json_response(
             {"error": "unauthorized"}, status=401, headers={"WWW-Authenticate": "Bearer"}
         )
@@ -1522,21 +1812,35 @@ def build_app(daemon: Daemon) -> Any:
     async def index(_r: Any) -> Any:
         return web.Response(text=PAGE, content_type="text/html")
 
+    def read_guard(request: Any) -> Any:
+        return denied(request, "read") if cfg.read_requires_token else None
+
     async def status(request: Any) -> Any:
-        if cfg.read_requires_token and not authed(request):
-            return deny()
+        if (bad := read_guard(request)) is not None:
+            return bad
         return web.json_response(daemon.status())
 
     async def host_status(request: Any) -> Any:
-        if cfg.read_requires_token and not authed(request):
-            return deny()
+        if (bad := read_guard(request)) is not None:
+            return bad
         c = host_or_404(request)
         return web.json_response({**c.status(), "events": list(c.events)})
 
-    def action(fn: Callable[[HostController], Awaitable[str]]) -> Callable[[Any], Awaitable[Any]]:
+    async def audit(request: Any) -> Any:
+        if (bad := denied(request, "read")) is not None:  # always needs a token when one is set
+            return bad
+        try:
+            limit = max(1, min(500, int(request.query.get("limit", "50"))))
+        except ValueError:
+            return web.json_response({"error": "limit must be a number"}, status=400)
+        return web.json_response({"records": daemon.audit.tail(limit)})
+
+    def action(
+        fn: Callable[[HostController], Awaitable[str]],
+    ) -> Callable[[Any], Awaitable[Any]]:
         async def handler(request: Any) -> Any:
-            if not authed(request):
-                return deny()
+            if (bad := denied(request, "operate")) is not None:
+                return bad
             c = host_or_404(request)
             try:
                 return web.json_response({"ok": True, "result": await fn(c), "host": c.status()})
@@ -1544,17 +1848,23 @@ def build_app(daemon: Daemon) -> Any:
                 return web.json_response({"ok": False, "error": str(e)}, status=409)
             except Unsupported as e:
                 return web.json_response({"ok": False, "error": str(e)}, status=422)
+            except Held as e:
+                return web.json_response({"ok": False, "error": str(e)}, status=423)
+            except RateLimited as e:
+                return web.json_response({"ok": False, "error": str(e)}, status=429)
+            except AuditUnavailable as e:
+                return web.json_response({"ok": False, "error": str(e)}, status=503)
 
         return handler
 
     async def watchdog(request: Any) -> Any:
         c = host_or_404(request)
         if request.method == "GET":
-            if cfg.read_requires_token and not authed(request):
-                return deny()
+            if (bad := read_guard(request)) is not None:
+                return bad
             return web.json_response({"watchdog_enabled": c.watchdog_enabled})
-        if not authed(request):
-            return deny()
+        if (bad := denied(request, "operate")) is not None:
+            return bad
         try:
             body = await request.json()
             enabled = body["enabled"]
@@ -1567,15 +1877,36 @@ def build_app(daemon: Daemon) -> Any:
         c.set_watchdog(enabled, "api")
         return web.json_response({"ok": True, "watchdog_enabled": c.watchdog_enabled})
 
+    async def hold(request: Any) -> Any:
+        if request.method == "GET":
+            if (bad := read_guard(request)) is not None:
+                return bad
+            return web.json_response({"hold": daemon.node.hold})
+        if (bad := denied(request, "operate")) is not None:
+            return bad
+        try:
+            value = (await request.json())["hold"]
+        except Exception:
+            value = None
+        if not isinstance(value, bool):
+            return web.json_response(
+                {"ok": False, "error": 'body must be {"hold": true|false}'}, status=400
+            )
+        daemon.node.set_hold(value, "api")
+        return web.json_response({"ok": True, "hold": daemon.node.hold})
+
     app = web.Application()
     app.add_routes(
         [
             web.get("/", index),
             web.get("/api/status", status),
+            web.get("/api/audit", audit),
+            web.get("/api/hold", hold),
+            web.post("/api/hold", hold),
             web.get("/api/host/{id}", host_status),
-            web.post("/api/host/{id}/power/graceful", action(lambda c: c.manual_graceful())),
-            web.post("/api/host/{id}/power/hard", action(lambda c: c.manual_hard())),
-            web.post("/api/host/{id}/wol", action(lambda c: c.manual_wol())),
+            web.post("/api/host/{id}/power/graceful", action(lambda c: c.manual_graceful("api"))),
+            web.post("/api/host/{id}/power/hard", action(lambda c: c.manual_hard("api"))),
+            web.post("/api/host/{id}/wol", action(lambda c: c.manual_wol("api"))),
             web.get("/api/host/{id}/watchdog", watchdog),
             web.post("/api/host/{id}/watchdog", watchdog),
         ]
@@ -1602,6 +1933,11 @@ class Daemon:
     ) -> None:
         self.cfg = cfg
         self.store = StateStore(cfg.state_file)
+        self.audit = AuditLog(cfg.audit_file)
+        self.node = Node(
+            self.store, self.audit, cfg.manual_limit, cfg.manual_window_sec, cfg.dry_run
+        )
+        self.node.extra_problems = self._runtime_problems
         # GPIO first: every output is claimed idle before any other work.
         self.gpio = gpio or (
             DryRunGpio() if cfg.dry_run else GpiodGpio(find_gpio_chip(cfg.gpio_chip))
@@ -1613,8 +1949,16 @@ class Daemon:
         self._health_fn = health_fn
         self.started = time.time()
 
+    def _runtime_problems(self) -> list[str]:
+        out = []
+        if self.cfg.mqtt.enabled and not (self.mqtt and self.mqtt.connected):
+            out.append("MQTT is not connected")
+        return out
+
     def status(self) -> dict[str, Any]:
         return {
+            "hold": self.node.hold,
+            "problems": self.node.problems(),
             "version": __version__,
             "node_id": self.cfg.node_id,
             "dry_run": self.cfg.dry_run,
@@ -1627,7 +1971,9 @@ class Daemon:
     def build(self) -> None:
         for h in self.cfg.hosts:
             backend = make_backend(h, self.gpio, self.cfg.dry_run)
-            self.controllers[h.id] = HostController(h, backend, self.store, self._health_fn)
+            self.controllers[h.id] = HostController(
+                h, backend, self.store, self._health_fn, node=self.node
+            )
         if isinstance(self.gpio, DryRunGpio) and self.gpio.input_provider is None:
             # Bench mode: simulated PWR_LED. always_on mimics a hung host (LED lit, no answer),
             # which exercises graceful -> hard escalation; follow_host mimics a clean power-off.
@@ -1648,9 +1994,12 @@ class Daemon:
         loop = asyncio.get_running_loop()
         self.build()
         if self.cfg.mqtt.enabled:
-            self.mqtt = MqttBridge(self.cfg.mqtt, self.cfg.node_id, self.controllers, loop)
+            self.mqtt = MqttBridge(
+                self.cfg.mqtt, self.cfg.node_id, self.controllers, loop, self.node
+            )
             for c in self.controllers.values():
                 c.on_change = self.mqtt.notify
+            self.node.on_change = self.mqtt.publish_node_state
             self.mqtt.start()
         for c in self.controllers.values():
             self.tasks.append(loop.create_task(c.run(), name=f"host-{c.cfg.id}"))
