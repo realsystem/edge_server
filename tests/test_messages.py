@@ -52,6 +52,30 @@ class TestGoldenExamples:
         )
         assert text.splitlines()[:3] == golden("test").splitlines()
 
+    def test_feature_off(self):
+        text = m.feature_off(
+            "example-nvr",
+            "governed actions",
+            "approval state could not be read",
+            "status, alerts, /id, /help",
+            "Restore the file from a backup or remove it, then restart the bot.",
+            kept="approvals.json.unreadable-20261214T175500Z",
+            plural=True,
+        )
+        assert text == golden("feature-off")
+
+    def test_feature_off_attention_line(self):
+        line = m.feature_off_line("governed actions", "approval state could not be read")
+        text = m.status("example-nvr", [line], [])
+        assert golden("status-attention-feature-off") in text
+
+    def test_feature_off_without_a_kept_file_has_no_kept_line(self):
+        text = m.feature_off(
+            "example-nvr", "/ask", "it could not start (OSError)", "all else", "Fix it."
+        )
+        assert "Kept:" not in text
+        assert text.splitlines()[1] == "/ask is off: it could not start (OSError)."
+
     def test_status_nvr(self):
         text = m.status(
             "example-nvr",

@@ -68,6 +68,29 @@ def render(
     return f"{TEST_LINE}\n{text}" if test else text
 
 
+def feature_off(
+    node: str | None,
+    what: str,
+    why: str,
+    still_works: str,
+    next_step: str,
+    kept: str | None = None,
+    plural: bool = False,
+) -> str:
+    """'Feature off' (telegram-messages.md): a feature cannot start, sent once per boot.
+    ``kept`` is the base name of a set-aside file (never a path)."""
+    summary = f"{what[:1].upper()}{what[1:]} {'are' if plural else 'is'} off: {why}."
+    details = [f"Off: {what}", f"Still works: {still_works}"]
+    if kept:
+        details.append(f"Kept: {kept}")
+    return render("attention", node, "Feature off", summary, details, next_step)
+
+
+def feature_off_line(what: str, why: str) -> str:
+    """The /status Attention entry for the same condition (the layout adds the ' - ')."""
+    return f"Feature off: {what} ({why})"
+
+
 def recovery(node: str | None, title: str, details: Iterable[str] = ()) -> str:
     """The message that ends an alert: the same title, with a tick."""
     return render("ok", node, title, BACK_TO_NORMAL, details)

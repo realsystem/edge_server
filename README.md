@@ -593,6 +593,20 @@ sitting at the server.
   or different range, set it: `sudo LOCAL_SUBNET=10.0.0.0/16 ./deploy-edge-server.sh`.
   That value is saved and used by `--auto`; deploy once with `LOCAL_SUBNET=` empty to
   go back to detecting. SSH and Tailscale keep working in every case.
+- **A bad state file never stops the bot, and never changes what it may do.** A state file
+  that cannot be read is renamed `<name>.unreadable-<UTC stamp>` (kept, never overwritten) and
+  the bot goes on. If it cannot start a feature because of it (governed actions, the fleet
+  control plane, peer commands, `/ask`), you get one **Feature off** message per boot saying
+  what is off, what still works and what to do, and `/status` lists it under Attention until it
+  is fixed. An unreadable hold/suspend file puts the node on **hold** (nothing automatic
+  runs) until you send `/resume all <code>`. The node's signing key is never replaced:
+  restore it from a backup. The fleet heartbeat also carries `hold_mode`, `features_off` and
+  `owner_contact_age_s` (seconds since you last wrote to the bot), shown in `/fleet`. See
+  autonomy ADR-021.
+- **The health check does not loop.** `edge-server-health.timer` (every 5 minutes) restarts a
+  stopped stack at most 3 times an hour. After that it only logs
+  (`/var/log/edge-server-health.log`) until the restarts age out; the bot's own down alerts
+  still tell you.
 - **Old images are removed.** `edge-docker-clean.timer` runs weekly (Sunday 04:30),
   only while the whole stack is running, and removes images that nothing uses and
   that are older than 14 days.

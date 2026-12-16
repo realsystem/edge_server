@@ -146,6 +146,47 @@ class TestAcceptance:
         assert peer.version == "v1.2" and peer.fleet_hash == "aaaa1111bbbb"
         assert peer.path_seen["lan"] == fleet.clock.now and peer.boot == "boot-a"
 
+    def test_the_optional_health_fields_are_recorded(self, fleet):
+        a = fleet.planes["a"]
+        a.health_extra = lambda: {
+            "hold_mode": "hold",
+            "features_off": [{"id": "ask", "reason": "it could not start (OSError)"}],
+            "owner_contact_age_s": 90000,
+        }
+        assert fleet.planes["b"].receive(raw(signed(fleet, "a", "b")))[0] == 200
+        peer = fleet.planes["b"].peers["a"]
+        assert (peer.hold_mode, peer.features_off, peer.owner_contact_age_s) == (
+            "hold",
+            ["ask"],
+            90000,
+        )
+        text = fleet.planes["b"].fleet_text()
+        assert "ON HOLD" in text and "off: ask" in text and "owner last heard 25 h ago" in text
+
+    def test_odd_health_fields_are_ignored_not_trusted(self, fleet):
+        a = fleet.planes["a"]
+        a.health_extra = lambda: {
+            "hold_mode": "bogus",
+            "features_off": "ask",
+            "owner_contact_age_s": True,
+        }
+        assert fleet.planes["b"].receive(raw(signed(fleet, "a", "b")))[0] == 200
+        peer = fleet.planes["b"].peers["a"]
+        assert (peer.hold_mode, peer.features_off, peer.owner_contact_age_s) == ("", [], None)
+
+    def test_a_node_that_does_not_send_them_is_fine(self, fleet):
+        assert fleet.planes["b"].receive(raw(signed(fleet, "a", "b")))[0] == 200
+        peer = fleet.planes["b"].peers["a"]
+        assert (peer.hold_mode, peer.features_off, peer.owner_contact_age_s) == ("", [], None)
+
+    def test_a_failing_health_hook_does_not_stop_the_heartbeat(self, fleet):
+        def boom() -> dict:
+            raise RuntimeError("no")
+
+        a = fleet.planes["a"]
+        a.health_extra = boom
+        assert "via" in a.heartbeat_body("lan")
+
     def test_the_ack_is_signed_by_the_receiver(self, fleet):
         message = signed(fleet, "a", "b")
         _, answer = fleet.planes["b"].receive(raw(message))

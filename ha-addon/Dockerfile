@@ -5,7 +5,7 @@ ARG BUILD_FROM=python:3.12-slim
 FROM ${BUILD_FROM}
 
 # autonomy-core pinned to a commit, the commit of the core-v0.7.0 tag (keep in step with telegram-bot/Dockerfile and pyproject.toml)
-ARG AUTONOMY_CORE_REF=91151a8ea3355cb3d60db6d22ca1eee510d50674
+ARG AUTONOMY_CORE_REF=1a3d56e25e9d209bbf81109f09ce4ead832fcefd
 RUN apt-get update \
     && apt-get install -y --no-install-recommends procps curl ca-certificates tzdata \
     && rm -rf /var/lib/apt/lists/* \

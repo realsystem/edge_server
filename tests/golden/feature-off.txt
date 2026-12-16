@@ -1,0 +1,8 @@
+⚠️ Feature off [example-nvr]
+Governed actions are off: approval state could not be read.
+
+Off: governed actions
+Still works: status, alerts, /id, /help
+Kept: approvals.json.unreadable-20261214T175500Z
+
+Restore the file from a backup or remove it, then restart the bot.
