@@ -59,14 +59,21 @@ def host_cfg(backend="atx_gpio", **power):
     )
 
 
-def make(tmp_path, world=None, backend="atx_gpio", **power):
+def make(tmp_path, world=None, backend="atx_gpio", audit=False, limit=3, window=600.0, **power):
     world = world or World()
     gpio = b.DryRunGpio()
     gpio.input_provider = lambda pin: world.led
     cfg = host_cfg(backend, **power)
     store = b.StateStore(str(tmp_path / "state.json"))
     be = b.make_backend(cfg, gpio, dry_run=True)
-    ctrl = b.HostController(cfg, be, store, world.health)
+    node = b.Node(
+        store,
+        b.AuditLog(str(tmp_path / "audit.jsonl") if audit else None),
+        limit,
+        window,
+        dry_run=True,
+    )
+    ctrl = b.HostController(cfg, be, store, world.health, node=node)
     return ctrl, gpio, world
 
 
@@ -447,9 +454,12 @@ def test_unsupported_actions_raise(tmp_path):
 # ---------------------------------------------------------------- persistence
 def test_corrupt_state_file_fails_closed(tmp_path):
     (tmp_path / "state.json").write_text("{not json")
-    ctrl, _, _ = make(tmp_path)
-    assert ctrl.watchdog_enabled is False and ctrl.state == b.State.MAINTENANCE
-    assert ctrl.store.problem
+    ctrl, gpio, _ = make(tmp_path)
+    assert ctrl.node.hold is True  # a restriction fails closed: nothing actuates
+    assert ctrl.store.problem and ctrl.node.problems()
+    with pytest.raises(b.Held):
+        run(ctrl.manual_hard())
+    assert gpio.history == []
     assert list(tmp_path.glob("state.json.unreadable-*"))  # kept, not deleted
 
 
@@ -500,9 +510,9 @@ def test_mqtt_commands_and_retained_messages(tmp_path):
     async def fake(name):
         calls.append(name)
 
-    ctrl.manual_graceful = lambda: fake("graceful")
-    ctrl.manual_hard = lambda: fake("hard")
-    ctrl.manual_wol = lambda: fake("wol")
+    ctrl.manual_graceful = lambda actor="api": fake("graceful")
+    ctrl.manual_hard = lambda actor="api": fake("hard")
+    ctrl.manual_wol = lambda actor="api": fake("wol")
 
     async def go():
         loop = asyncio.get_running_loop()
@@ -514,9 +524,17 @@ def test_mqtt_commands_and_retained_messages(tmp_path):
             loop,
         )
         bridge.base = "diy-bmc/bmc1"
+        bridge.control = ctrl.node
 
         def msg(topic, payload, retain=False):
             return SimpleNamespace(topic=topic, payload=payload.encode(), retain=retain)
+
+        bridge._on_message(None, None, msg("diy-bmc/bmc1/cmd/hold", "ON"))
+        await asyncio.sleep(0.05)
+        assert ctrl.node.hold is True
+        bridge._on_message(None, None, msg("diy-bmc/bmc1/cmd/hold", "OFF"))
+        await asyncio.sleep(0.05)
+        assert ctrl.node.hold is False
 
         for m in (
             msg("diy-bmc/bmc1/nas/cmd/hard", "PRESS", retain=True),  # stale: ignored
@@ -538,6 +556,7 @@ def test_mqtt_commands_and_retained_messages(tmp_path):
 def make_daemon(tmp_path, token="tok", **http):
     raw = example(tmp_path)
     raw["state_file"] = str(tmp_path / "state.json")
+    raw["audit_file"] = str(tmp_path / "audit.jsonl")
     raw["mqtt"]["enabled"] = False
     raw["http"].update(api_token=token, port=8080, host="127.0.0.1", **http)
     raw["hosts"] = raw["hosts"][:2]
@@ -644,3 +663,167 @@ def test_daemon_start_stop_leaves_outputs_idle(tmp_path):
     run(go())
     assert d.gpio.raw[17] == 0 and d.gpio.raw[23] == 0
     assert pulses(d.gpio, 17) == []
+
+
+# ---------------------------------------------------------------- audit, hold, limits
+def records(tmp_path):
+    f = tmp_path / "audit.jsonl"
+    return [json.loads(x) for x in f.read_text().splitlines()] if f.exists() else []
+
+
+def test_manual_action_is_audited_with_one_correlation_id(tmp_path):
+    ctrl, _, _ = make(tmp_path, audit=True)
+    run(ctrl.manual_hard("api"))
+    recs = records(tmp_path)
+    assert [(r["action"], r["phase"], r["actor"]) for r in recs] == [
+        ("hard", "request", "api"),
+        ("hard", "done", "api"),
+    ]
+    assert recs[0]["id"] == recs[1]["id"] and recs[0]["dry_run"] is True
+    assert recs[0]["host"] == "nas" and recs[0]["t"].endswith("Z")
+
+
+def test_automatic_recovery_is_audited_to_its_outcome(tmp_path):
+    world = World(up=False, led=True)
+    ctrl, _, _ = make(tmp_path, world, audit=True)
+
+    async def body():
+        assert await until(lambda: ctrl.state == b.State.POST_REBOOT_GRACE, 5)
+        world.up = True  # the host comes back after the hard cycle
+        assert await until(lambda: any(r["phase"] == "outcome" for r in records(tmp_path)), 5)
+
+    run(with_ctrl(ctrl, body))
+    recs = records(tmp_path)
+    ids = {r["id"] for r in recs if r["actor"] == "auto"}
+    assert len(ids) == 1  # request, pulses and outcome share one id
+    phases = [(r["action"], r["phase"]) for r in recs]
+    assert ("recover", "request") in phases and ("hard", "done") in phases
+    out = [r for r in recs if r["phase"] == "outcome"][0]
+    assert out["ok"] is True
+
+
+def test_hold_blocks_manual_actions_and_survives_restart(tmp_path):
+    ctrl, gpio, _ = make(tmp_path, audit=True)
+    ctrl.node.set_hold(True, "api")
+    with pytest.raises(b.Held):
+        run(ctrl.manual_graceful("api"))
+    assert gpio.history == []
+    assert any(r["phase"] == "refused" for r in records(tmp_path))
+    ctrl2, _, _ = make(tmp_path)  # same state file
+    assert ctrl2.node.hold is True
+    ctrl2.node.set_hold(False, "api")
+    ctrl3, _, _ = make(tmp_path)
+    assert ctrl3.node.hold is False
+
+
+def test_hold_suppresses_automatic_recovery_until_released(tmp_path):
+    world = World(up=False, led=True)
+    ctrl, gpio, _ = make(tmp_path, world)
+    ctrl.node.set_hold(True, "api")
+
+    async def body():
+        await asyncio.sleep(0.5)  # many failed checks
+        assert gpio.history == [] and ctrl.state == b.State.MONITORING
+        ctrl.node.set_hold(False, "api")
+        assert await until(lambda: len(pulses(gpio, 17)) >= 1, 5)
+
+    run(with_ctrl(ctrl, body))
+
+
+def test_manual_actions_are_rate_limited_per_host(tmp_path):
+    ctrl, _, _ = make(tmp_path, audit=True, limit=2, window=30)
+    run(ctrl.manual_wol("api"))
+    run(ctrl.manual_wol("mqtt"))
+    with pytest.raises(b.RateLimited):
+        run(ctrl.manual_wol("api"))
+    assert records(tmp_path)[-1]["phase"] == "refused"
+    ctrl.node.manual_window_sec = 0.0  # the window passes
+    run(ctrl.manual_wol("api"))
+
+
+def test_unwritable_audit_refuses_manual_but_not_automatic(tmp_path):
+    blocker = tmp_path / "file"
+    blocker.write_text("x")
+    ctrl, gpio, _ = make(tmp_path)
+    ctrl.node.audit = b.AuditLog(str(blocker / "audit.jsonl"))  # parent is a regular file
+    assert ctrl.node.audit.problem
+    with pytest.raises(b.AuditUnavailable):
+        run(ctrl.manual_hard("api"))
+    assert gpio.history == []
+    assert any("audit" in p for p in ctrl.node.problems())
+    # an automatic recovery is not blocked by it: the host still gets its power-on pulse
+    world = ctrl.world = World(up=False, led=False)
+    ctrl.backend.gpio.input_provider = lambda pin: world.led
+    ctrl.health_fn = world.health
+
+    async def body():
+        assert await until(lambda: len(pulses(gpio, 17)) >= 1, 5)
+
+    run(with_ctrl(ctrl, body))
+
+
+def test_audit_log_rotates_skips_torn_lines_and_has_no_secrets(tmp_path):
+    a = b.AuditLog(str(tmp_path / "a.jsonl"))
+    a.MAX_BYTES = 200
+    for i in range(10):
+        assert a.write(action="x", phase="done", host="nas", detail=f"n{i}")
+    assert (tmp_path / "a.jsonl.1").exists()
+    with open(tmp_path / "a.jsonl", "a") as f:
+        f.write('{"torn": \n')
+    assert all(isinstance(r, dict) for r in a.tail(100))
+    assert "token" not in (tmp_path / "a.jsonl").read_text().lower()
+
+
+def test_rest_scopes_hold_and_audit(tmp_path):
+    pytest.importorskip("aiohttp")
+    from aiohttp.test_utils import TestClient, TestServer
+
+    d = make_daemon(tmp_path, read_token="rd", read_requires_token=True)
+    op, rd = {"Authorization": "Bearer tok"}, {"Authorization": "Bearer rd"}
+
+    async def go():
+        async with TestClient(TestServer(b.build_app(d))) as c:
+            assert (await c.get("/api/status")).status == 401
+            r = await c.get("/api/status", headers=rd)
+            assert r.status == 200 and (await r.json())["hold"] is False
+            assert (await c.post("/api/host/nas/wol", headers=rd)).status == 403
+            assert (await c.post("/api/hold", headers=rd, json={"hold": True})).status == 403
+            assert (await c.get("/api/audit")).status == 401
+            assert (await c.get("/api/audit", headers={"Authorization": "Bearer x"})).status == 401
+            assert (await c.post("/api/hold", headers=op, json={"hold": "yes"})).status == 400
+            r = await c.post("/api/hold", headers=op, json={"hold": True})
+            assert (await r.json())["hold"] is True
+            assert (await c.get("/api/hold", headers=rd)).status == 200
+            assert (await c.post("/api/host/nas/wol", headers=op)).status == 423
+            await c.post("/api/hold", headers=op, json={"hold": False})
+            for _ in range(3):
+                assert (await c.post("/api/host/nas/wol", headers=op)).status == 200
+            assert (await c.post("/api/host/nas/wol", headers=op)).status == 429
+            r = await c.get("/api/audit?limit=5", headers=rd)
+            recs = (await r.json())["records"]
+            assert recs and len(recs) <= 5
+            assert "tok" not in json.dumps(recs) and "Bearer" not in json.dumps(recs)
+            assert (await c.get("/api/audit?limit=x", headers=rd)).status == 400
+
+    run(go())
+
+
+def test_read_token_must_differ_and_comes_from_a_file(tmp_path):
+    raw = example(tmp_path)
+    raw["http"].update(api_token="same", read_token="same")
+    with pytest.raises(b.ConfigError, match="differ"):
+        b.parse_config(raw)
+    raw = example(tmp_path)
+    (tmp_path / "api-token").write_text("op\n")
+    (tmp_path / "read-token").write_text("rd\n")
+    cfg = b.parse_config(raw, secret_dir=str(tmp_path))
+    assert cfg.http.api_token == "op" and cfg.http.read_token == "rd"
+
+
+def test_node_discovery_has_hold_switch_and_problems_sensor(tmp_path):
+    cfg = b.parse_config(example(tmp_path))
+    topics = dict(b.build_node_discovery(cfg.mqtt, "bmc1"))
+    hold = next(v for k, v in topics.items() if k.endswith("/hold/config"))
+    assert hold["command_topic"] == "diy-bmc/bmc1/cmd/hold"
+    assert hold["unique_id"].startswith("diybmc_bmc1_node")
+    assert any(k.endswith("/problems/config") for k in topics)

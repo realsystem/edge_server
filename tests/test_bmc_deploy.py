@@ -168,6 +168,8 @@ def test_fresh_pi_gets_everything(box):
     # the token: a new random one, in its own 640 file
     token = (etc / "api-token").read_text().strip()
     assert len(token) >= 40 and mode(etc / "api-token") == 0o640
+    rtoken = (etc / "read-token").read_text().strip()
+    assert len(rtoken) >= 40 and rtoken != token and mode(etc / "read-token") == 0o640
     # what the machine was told to do
     log = calls(box)
     install = next(c for c in log if c.startswith("apt-get install"))
@@ -201,6 +203,12 @@ def test_the_generated_token_is_shown_once_and_never_leaks(box):
     assert token not in "\n".join(calls(box))
     assert token not in (box / "app" / "deploy.env").read_text()
     assert token not in (box / "etc" / "config.yaml").read_text()
+    rtoken = (box / "etc" / "read-token").read_text().strip()
+    assert r.stdout.count(rtoken) == 1
+    assert rtoken not in r.stderr + "\n".join(calls(box))
+    assert rtoken not in (box / "app" / "deploy.env").read_text()
+    assert rtoken not in (box / "etc" / "config.yaml").read_text()
+    assert f"Bearer {rtoken}" not in (box / "curl-stdin").read_text()
     # the readiness check sends it through stdin, not an argument
     assert f"Bearer {token}" in (box / "curl-stdin").read_text()
     assert not any(token in c for c in calls(box))
@@ -213,6 +221,7 @@ def test_second_run_changes_nothing(box):
     r = deploy(box)
     assert r.returncode == 0, r.stdout + r.stderr
     assert (box / "etc" / "api-token").read_text() == token
+    assert (box / "etc" / "read-token").read_text().strip() not in r.stdout
     assert "shown at the end" not in r.stdout
     again = calls(box)[before:]
     assert "systemctl restart diy-bmc" not in again
@@ -418,3 +427,9 @@ def test_saved_profile_is_read_from_deploy_env(box):
 def test_the_normal_deploy_is_unchanged_by_default(box):
     r = sh(box, 'echo "profile=$DEPLOY_PROFILE"')
     assert "profile=full" in r.stdout
+
+
+def test_summary_warns_when_nothing_watches_the_bmc(box):
+    r = deploy(box)
+    assert "Nothing watches this BMC" in r.stdout
+    assert "/var/lib/diy-bmc/audit.jsonl" in r.stdout

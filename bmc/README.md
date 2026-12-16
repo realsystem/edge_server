@@ -163,7 +163,7 @@ The port is bound to localhost on purpose: it is a root console with no login in
 
 ## REST API
 
-All POSTs need `Authorization: Bearer <token from /etc/diy-bmc/api-token>`. `GET /api/status` and `GET /` need it only if `read_requires_token: true`.
+All POSTs need `Authorization: Bearer <token from /etc/diy-bmc/api-token>` (the operate token). `GET /api/status` and `GET /` need a token only if `read_requires_token: true`. `/etc/diy-bmc/read-token` is a second token that can read but not act: use it for dashboards. `GET /api/audit` always needs one of the two.
 
 | Method and path | Effect |
 |---|---|
@@ -173,10 +173,23 @@ All POSTs need `Authorization: Bearer <token from /etc/diy-bmc/api-token>`. `GET
 | `POST /api/host/<id>/power/hard` | forced cycle |
 | `POST /api/host/<id>/wol` | magic packet |
 | `GET` / `POST /api/host/<id>/watchdog` | read or set, body `{"enabled": true}` |
+| `GET` / `POST /api/hold` | read or set the node-wide hold, body `{"hold": true}` |
+| `GET /api/audit?limit=50` | the last records of the audit log (at most 500) |
 
-Errors: 401 no token, 404 unknown host, 409 another action is running, 422 the backend cannot do it.
+Errors: 401 no token, 403 read-only token used for an action, 404 unknown host, 409 another action is running, 422 the backend cannot do it, 423 the node is on hold, 429 too many manual actions, 503 the audit log cannot be written (manual actions are refused then).
+
+## Control and accountability
+
+* **Audit log** (`audit_file`, JSON lines, rotated to `.1` at 5 MB). A request is written before the pulse, the result after it, and for an automatic recovery the outcome when the grace period ends (host back or not). One `id` ties them together; `actor` is `auto`, `api` or `mqtt`. No token or password is ever written. If the log cannot be written, a manual action is refused (503); automatic recovery goes ahead (a host that is down matters more) and the problem shows in `problems`.
+* **Hold** (`POST /api/hold`, the "Hold all power actions" switch in Home Assistant). While on, no pulse is sent: automatic recovery stays quiet (one event says so) and manual actions get 423. Watchdog toggles still work. It is saved in `state.json`, so it survives a restart. An unreadable `state.json` (kept as `state.json.unreadable-<stamp>`) puts the node on hold until you release it, as in the rest of this repo.
+* **Rate limit**: `limits.manual_actions` per `limits.window_sec` for each host, so a stuck script or a leaked token cannot cycle a host in a loop.
+* **Problems**: `GET /api/status` lists `problems` (unreadable state, audit log not writable, MQTT not connected) and Home Assistant gets a "Problems" sensor.
+* **Heartbeat**: set `HEARTBEAT=true` for the deploy so something outside notices when this Pi stops. The deploy summary warns when it is off.
 
 ## Limits to know about
+
+* A pulse already running cannot be aborted (a hard cycle takes about 11 s, a relay cycle up to `relay_off_sec`, at most 120 s). A hold stops the next one.
+* Still not what the autonomy design asks of a fleet node: there is no gateway with signed decisions or owner approval, no owner code for the hold, no Telegram path (use the heartbeat and Home Assistant), and the BMC is not a `fleet.yaml` role.
 
 * Without a PWR_LED sensor the daemon cannot tell "shut down cleanly" from "ignored the pulse". It waits `graceful_timeout_sec`,
   then runs the hard cycle. That also works on a host that did shut down, but it is slower. Fit the sensor.
