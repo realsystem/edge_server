@@ -26,6 +26,8 @@ LSBLK = r"""#!/usr/bin/env bash
 dev="${@: -1}"; name="${dev##*/}"
 read_file() { cat "$DISK_STATE/$1/$name" 2>/dev/null; }
 case "$*" in
+  "-dnpro NAME,TYPE") for f in "$DISK_STATE"/type/*; do
+      [[ "$(cat "$f")" == disk ]] && echo "/dev/${f##*/} disk"; done ;;
   "-ndo TYPE "*) read_file type ;;
   "-nro LABEL,UUID "*) read_file labeluuid ;;
   "-nro MOUNTPOINT "*) read_file mountpoint ;;
@@ -88,7 +90,7 @@ def box(tmp_path):
     return tmp_path
 
 
-def sh(box, body, **env):
+def sh(box, body, stdin=None, **env):
     full = {
         "PATH": f"{box / 'bin'}:{os.environ['PATH']}",
         "HOME": os.environ.get("HOME", "/tmp"),
@@ -108,7 +110,12 @@ def sh(box, body, **env):
         "success() { printf '%s\\n' \"$*\"; }; error() { printf '%s\\n' \"$*\"; }\n"
     )
     return subprocess.run(
-        [BASH, "-c", prelude + body], capture_output=True, text=True, env=full, timeout=60
+        [BASH, "-c", prelude + body],
+        capture_output=True,
+        text=True,
+        env=full,
+        timeout=60,
+        input=stdin,
     )
 
 
@@ -370,3 +377,86 @@ class TestWiring:
         text = (REPO / "lib" / "storage.sh").read_text()
         body = text[text.index("configure_storage() {") :]
         assert body.index("format_external_drive") < body.index('-z "$EXTERNAL_DRIVE_UUID"')
+
+
+class TestChooseDriveToFormat:
+    """The manual run: repartition a disk from an old NAS (zfs_member, no usable UUID)."""
+
+    BODY = "choose_drive_to_format; echo plan=$DRIVE_PLAN dev=$EXTERNAL_DRIVE_DEVICE"
+
+    def nas(self, box):
+        disk(box, "sdb", fstype="zfs_member\n", pttype="gpt\n")
+
+    def test_a_confirmed_old_nas_disk_is_planned_for_formatting(self, box):
+        self.nas(box)
+        r = sh(box, self.BODY, stdin="sdb\nyes-erase-/dev/sdb\n")
+        assert r.returncode == 0, r.stdout + r.stderr
+        assert "plan=format dev=/dev/sdb" in r.stdout
+        assert "will be erased" in r.stdout
+        assert not changed_something(box)  # only the plan: the format runs in configure_storage
+
+    def test_the_system_disk_is_not_offered_and_cannot_be_picked(self, box):
+        self.nas(box)
+        r = sh(box, self.BODY, stdin="sda\n\n")
+        assert "Pick one of: /dev/sdb" in r.stdout
+        assert "plan= dev=" in r.stdout and not changed_something(box)
+
+    def test_boot_disk_behind_lvm_is_not_offered(self, box):
+        (box / "disks" / "root_disks").write_text("sda\n")
+        r = sh(box, self.BODY, stdin="\n")
+        assert "Pick one" not in r.stdout and "Repartition a disk" in r.stdout
+
+    def test_a_mounted_disk_is_not_offered(self, box):
+        disk(box, "sdb", mountpoint="/media/usb\n")
+        r = sh(box, self.BODY, stdin="sdb\n")
+        assert "No unused whole disk" in r.stdout and "plan= dev=" in r.stdout
+
+    @pytest.mark.parametrize("typed", ["yes\n", "yes-erase-/dev/sdc\n", "\n"])
+    def test_anything_but_the_exact_confirmation_leaves_the_disk_alone(self, box, typed):
+        self.nas(box)
+        r = sh(box, self.BODY, stdin="sdb\n" + typed)
+        assert "plan= dev=" in r.stdout and not changed_something(box)
+
+    def test_enter_skips(self, box):
+        self.nas(box)
+        r = sh(box, self.BODY, stdin="\n")
+        assert "Skipped" in r.stdout and "plan= dev=" in r.stdout
+
+    def test_boot_partition_disk_is_refused_by_the_plan_too(self, box):
+        # /boot and /boot/efi on another disk than /: the plan reads all three mount points
+        (box / "bin" / "findmnt").write_text("#!/usr/bin/env bash\necho /dev/sdb1\n")
+        (box / "disks" / "root_disks").write_text("sdb\n")
+        r = sh(box, "external_drive_plan", **YES)
+        assert r.returncode != 0 and "system disk" in r.stdout + r.stderr
+
+    def test_an_imported_zfs_pool_is_refused(self, box):
+        stub(box / "bin", "zpool", "#!/usr/bin/env bash\necho '  /dev/sdb2  ONLINE'\n")
+        self.nas(box)
+        r = sh(box, "external_drive_plan", EXTERNAL_DRIVE_ERASE_EXISTING="true", **YES)
+        assert r.returncode != 0 and "imported ZFS pool" in r.stdout + r.stderr
+
+    def test_old_partitions_are_wiped_before_the_disk_is_repartitioned(self, box):
+        lsblk = (
+            (box / "bin" / "lsblk")
+            .read_text()
+            .replace(
+                'case "$*" in',
+                'case "$*" in\n  "-nrpo NAME,TYPE"*) printf "/dev/sdb1 part\\n/dev/sdb2 part\\n" ;;',
+                1,
+            )
+        )
+        (box / "bin" / "lsblk").write_text(lsblk)
+        r = sh(box, "external_drive_plan; format_external_drive", **YES)
+        assert r.returncode == 0, r.stdout
+        log = calls(box)
+        assert (
+            log.index("wipefs -a /dev/sdb1")
+            < log.index("wipefs -a /dev/sdb\n")
+            < log.index("parted")
+        )
+        assert "wipefs -a /dev/sdb2" in log
+
+    def test_preflight_offers_it_in_the_uuid_question(self):
+        text = (REPO / "lib" / "preflight.sh").read_text()
+        assert "choose_drive_to_format" in text
+        assert text.index('read -rp "Enter UUID') < text.index("choose_drive_to_format")

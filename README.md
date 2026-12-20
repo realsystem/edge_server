@@ -161,6 +161,13 @@ folder. It never does so by default; it takes two settings, and the second must 
 sudo EXTERNAL_DRIVE_DEVICE=/dev/sdb FORMAT_EXTERNAL_DRIVE=yes-erase-/dev/sdb ./deploy-edge-server.sh
 ```
 
+**Reusing a disk from an old NAS** (a `zfs_member` partition, no UUID that `blkid` can use): on a
+manual run, answer `f` at the "Enter UUID for external storage drive" question. The deploy lists
+the disks that are not the system disk and have nothing mounted, with their partitions, asks which
+one, and only goes on when you type `yes-erase-/dev/sdX`. It never offers a disk holding `/`,
+`/boot` or `/boot/efi` (the boot disk, LVM included), a mounted disk, or one in an imported ZFS pool.
+The disk is repartitioned and formatted during the deploy, after the pre-flight checks.
+
 The deploy stops *before changing anything* if the device is not a whole disk (`/dev/sdX`,
 `/dev/vdX`, `/dev/nvmeXnY`), is mounted or in use (swap included), holds `/` (the system disk),
 already has a file system, RAID/LVM signature or partition table, or if `EXTERNAL_DRIVE_UUID`

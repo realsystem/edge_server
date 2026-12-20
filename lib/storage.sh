@@ -8,6 +8,16 @@
 # change), format_external_drive does it (called from configure_storage).
 
 readonly DRIVE_LABEL="nvr-storage"  # the label initial-setup.sh uses too
+readonly DRIVE_DEVICE_RE='^/dev/(sd[a-z]+|vd[a-z]+|xvd[a-z]+|nvme[0-9]+n[0-9]+)$'  # whole disks only
+
+# The whole disks under /, /boot and /boot/efi (partitions, LVM and RAID followed down to the disk)
+system_disks() {
+    local mnt src
+    for mnt in / /boot /boot/efi; do
+        src=$(findmnt -no SOURCE "$mnt" 2> /dev/null | head -n 1) || src=""
+        [[ -z "$src" ]] || lsblk -nsro NAME,TYPE "$src" 2> /dev/null | awk '$2 == "disk" {print "/dev/" $1}'
+    done | sort -u
+}
 
 # /dev/sdb -> /dev/sdb1, /dev/nvme0n1 -> /dev/nvme0n1p1
 drive_partition() {
@@ -19,7 +29,7 @@ drive_partition() {
 # Anything unsafe stops the deploy with the reason; nothing is changed here.
 external_drive_plan() {
     local dev="$EXTERNAL_DRIVE_DEVICE" confirm="$FORMAT_EXTERNAL_DRIVE" name kind line uuid=""
-    local mounted root_src root_disks found existing
+    local mounted root_disks found existing pools
     DRIVE_PLAN=""
     [[ -n "$dev" || -n "$confirm" ]] || return 0
     if platform_is_omv; then
@@ -27,7 +37,7 @@ external_drive_plan() {
         return 0
     fi
     [[ -n "$dev" ]] || fatal "FORMAT_EXTERNAL_DRIVE is set but EXTERNAL_DRIVE_DEVICE is not: nothing was formatted"
-    if [[ ! "$dev" =~ ^/dev/(sd[a-z]+|vd[a-z]+|xvd[a-z]+|nvme[0-9]+n[0-9]+)$ ]]; then
+    if [[ ! "$dev" =~ $DRIVE_DEVICE_RE ]]; then
         fatal "EXTERNAL_DRIVE_DEVICE '$dev' must be a whole disk such as /dev/sdb or /dev/nvme1n1 (not a partition or a link)"
     fi
     kind=$(lsblk -ndo TYPE "$dev" 2> /dev/null) || kind=""
@@ -54,13 +64,18 @@ external_drive_plan() {
 
     # Never a disk that is in use, and never the system disk
     mounted=$(lsblk -nro MOUNTPOINT "$dev" 2> /dev/null | awk 'NF' | head -n 1) || mounted=""
-    root_src=$(findmnt -no SOURCE / 2> /dev/null | head -n 1) || root_src=""
-    root_disks=""
-    [[ -z "$root_src" ]] || root_disks=$(lsblk -nsro NAME,TYPE "$root_src" 2> /dev/null | awk '$2 == "disk" {print "/dev/" $1}') || root_disks=""
+    root_disks=$(system_disks) || root_disks=""
     for name in $root_disks; do
-        [[ "$name" != "$dev" ]] || fatal "$dev is the system disk (it holds /): refusing to format it"
+        [[ "$name" != "$dev" ]] || fatal "$dev is the system disk (it holds / or /boot): refusing to format it"
     done
     [[ -z "$mounted" ]] || fatal "$dev (or a partition of it) is in use at $mounted: unmount it first. Nothing was formatted"
+    # A ZFS pool (an old NAS) that is imported here has no mount point in lsblk
+    if command -v zpool &> /dev/null; then
+        pools=$(zpool status -LP 2> /dev/null) || pools=""
+        if grep -Eq "${dev}(p?[0-9]+)?([[:space:]]|\$)" <<< "$pools"; then
+            fatal "$dev is part of an imported ZFS pool: export or destroy the pool first (zpool export <pool>). Nothing was formatted"
+        fi
+    fi
 
     # Never over data, unless that was said too
     existing=$(lsblk -nro FSTYPE "$dev" 2> /dev/null | awk 'NF {print; exit}') || existing=""
@@ -90,6 +105,53 @@ external_drive_plan() {
     DRIVE_PLAN="format"
 }
 
+# Manual runs: offer to repartition a whole disk for the recordings (one from an old NAS, say,
+# whose partitions have no usable UUID). Lists only disks that are not the system disk and have
+# nothing mounted, shows their partitions, and asks for the exact confirmation. It then sets what
+# the unattended path sets, so external_drive_plan makes every refusal. Skipping leaves no drive.
+choose_drive_to_format() {
+    local sys name answer cand dev="" candidates=()
+    sys=$(system_disks) || sys=""
+    while read -r name; do
+        [[ "$name" =~ $DRIVE_DEVICE_RE ]] || continue
+        grep -qxF "$name" <<< "$sys" && continue
+        [[ -z "$(lsblk -nro MOUNTPOINT "$name" 2> /dev/null | awk 'NF')" ]] || continue
+        candidates+=("$name")
+    done < <(lsblk -dnpro NAME,TYPE 2> /dev/null | awk '$2 == "disk" {print $1}')
+    if [[ ${#candidates[@]} -eq 0 ]]; then
+        warn "No unused whole disk found (each is the system disk or has something mounted): no external drive"
+        return 0
+    fi
+    echo
+    echo "=== Repartition a disk for Frigate recordings ==="
+    echo "Disks that are not the system disk and have nothing mounted:"
+    for cand in "${candidates[@]}"; do
+        lsblk -o NAME,SIZE,FSTYPE,LABEL,MOUNTPOINT "$cand"
+    done
+    while [[ -z "$dev" ]]; do
+        read -rp "Disk to erase and format, e.g. ${candidates[0]##*/} (or press Enter to skip): " answer || answer=""
+        if [[ -z "$answer" ]]; then
+            info "Skipped: no external drive"
+            return 0
+        fi
+        answer="/dev/${answer#/dev/}"
+        for cand in "${candidates[@]}"; do
+            [[ "$cand" != "$answer" ]] || dev="$cand"
+        done
+        [[ -n "$dev" ]] || echo "Pick one of: ${candidates[*]}"
+    done
+    warn "EVERYTHING on $dev will be erased: all partitions listed above (old file systems such as a ZFS pool included) become one ext4 partition."
+    read -rp "Type exactly yes-erase-$dev to go on (anything else skips): " answer || answer=""
+    if [[ "$answer" != "yes-erase-$dev" ]]; then
+        info "Not confirmed: $dev is left alone, no external drive"
+        return 0
+    fi
+    EXTERNAL_DRIVE_DEVICE="$dev"
+    FORMAT_EXTERNAL_DRIVE="$answer"
+    EXTERNAL_DRIVE_ERASE_EXISTING="true"
+    external_drive_plan
+}
+
 # Partition and format the drive external_drive_plan approved; EXTERNAL_DRIVE_UUID becomes the new
 # file system's UUID. The confirmation is not kept anywhere: a later run finds the label and skips.
 format_external_drive() {
@@ -99,6 +161,12 @@ format_external_drive() {
     part=$(drive_partition "$dev")
 
     warn "Erasing $dev and formatting it as ext4 (label $DRIVE_LABEL)..."
+    # Old partitions first: their signatures (a zfs_member from a previous NAS keeps labels at the
+    # end of its partition) would otherwise survive inside the new partition
+    local child
+    while read -r child; do
+        [[ -z "$child" ]] || wipefs -a "$child" &> /dev/null || true
+    done < <(lsblk -nrpo NAME,TYPE "$dev" 2> /dev/null | awk '$2 == "part" {print $1}')
     wipefs -a "$dev" &> /dev/null || fatal "Could not clear the old signatures on $dev"
     parted "$dev" --script mklabel gpt mkpart primary ext4 0% 100% || fatal "Could not partition $dev"
     udevadm settle &> /dev/null || true
