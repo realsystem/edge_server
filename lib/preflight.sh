@@ -70,7 +70,12 @@ preflight_checks() {
         info "Available block devices:"
         lsblk -o NAME,UUID,SIZE,FSTYPE,MOUNTPOINT
         echo
-        read -rp "Enter UUID for external storage drive (or press Enter to skip): " EXTERNAL_DRIVE_UUID
+        echo "A disk with no usable UUID (an old NAS disk, say) can be repartitioned and formatted here."
+        read -rp "Enter UUID for external storage drive, f to repartition a disk (or press Enter to skip): " EXTERNAL_DRIVE_UUID
+        if [[ "$EXTERNAL_DRIVE_UUID" =~ ^[Ff]$ ]]; then
+            EXTERNAL_DRIVE_UUID=""
+            choose_drive_to_format
+        fi
     fi
 
     # What Frigate detects and keeps (lib/frigate.sh): asked on a manual run, set by environment variables otherwise
