@@ -20,6 +20,7 @@
 #   host.sh                          laptop or server, and the power settings for it
 #   preflight.sh packages.sh network.sh storage.sh
 #   stack.sh control-plane.sh telegram.sh services.sh plugins.sh redeploy.sh
+#   serial.sh                        optional serial console (kernel, GRUB, login prompt)
 #   bmc.sh                           the DIY BMC appliance (--bmc): a Raspberry Pi without Frigate
 #===============================================================================
 
@@ -57,7 +58,7 @@ source "$EDGE_LIB_DIR/config.sh"
 # STEPS (functions only: loading them changes nothing)
 #-------------------------------------------------------------------------------
 for _lib in common os platform host preflight packages network storage \
-    control-plane telegram frigate stack glances services protect heartbeat recordings plugins bmc redeploy; do
+    control-plane telegram frigate stack glances services protect serial heartbeat recordings plugins bmc redeploy; do
     # shellcheck source=/dev/null
     source "$EDGE_LIB_DIR/$_lib.sh"
 done
@@ -145,6 +146,7 @@ run_deploy() {
     install_config_backup
     install_md_alert
     install_cpu_no_turbo
+    install_serial_console
     share_recordings
     start_services
     install_victron

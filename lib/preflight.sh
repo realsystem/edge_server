@@ -81,6 +81,9 @@ preflight_checks() {
     # What Frigate detects and keeps (lib/frigate.sh): asked on a manual run, set by environment variables otherwise
     resolve_frigate_choices
 
+    # Optional serial console (lib/serial.sh): asked once, only where the machine has a serial port
+    resolve_serial_console_choice
+
     # Prompt for MQTT password if not set
     if [[ "$INSTALL_MQTT" == "true" ]] && [[ -z "$MQTT_PASS" ]]; then
         if [[ "$BATCH_MODE" == "true" ]]; then

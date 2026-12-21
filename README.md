@@ -737,6 +737,30 @@ its own (otherwise it says so and leaves RAID alerting alone). It does not send 
 The scripts are `host/config-backup.sh` and `host/md-alert.sh`; the install logic is
 `lib/protect.sh`.
 
+
+### Serial console (optional, asked on a manual run)
+
+A serial console sends the boot messages, the GRUB menu and a login prompt out of the machine's
+serial (COM) port, so a headless server can be watched and logged in to from another computer with a
+USB serial adapter when the network is down. A manual deploy asks once ("Enable the serial console
+on ttyS0?") if the machine has a built-in serial port; a batch or `--auto` run never asks.
+Cabling, testing and the Raspberry Pi case are in [`docs/serial-console.md`](docs/serial-console.md).
+
+| Setting | What it does |
+|---|---|
+| `SERIAL_CONSOLE=true` | Installs it: `/etc/default/grub.d/90-edge-serial.cfg` (kernel `console=tty0 console=ttyS0,115200n8`, GRUB's serial terminal, a visible menu), then `update-grub`, and a `serial-getty@ttyS0` login prompt at the same speed, started at once. The kernel part and the GRUB menu take effect at the next reboot. `false` removes only what the deploy installed; empty (the default) leaves things as they are. |
+| `SERIAL_CONSOLE_PORT=auto` | `ttyS0`, `ttyS1`, ... or `auto`: the first built-in port the kernel found. USB serial adapters are not used. |
+| `SERIAL_CONSOLE_BAUD=115200` | 9600, 19200, 38400, 57600 or 115200 (8 data bits, no parity, 1 stop bit). Must match the other end. |
+| `SERIAL_GRUB_TIMEOUT=5` | Seconds the GRUB menu waits at every boot, so it can be seen and used over the cable. `0` leaves GRUB's own timeout alone (a hidden menu shows nothing on any screen). |
+
+```bash
+sudo SERIAL_CONSOLE=true ./deploy-edge-server.sh                     # first COM port, 115200
+sudo SERIAL_CONSOLE=true SERIAL_CONSOLE_BAUD=9600 ./deploy-edge-server.sh
+```
+
+Without GRUB (a Raspberry Pi) only the login prompt is installed; the kernel console is one word in
+the boot command line, see the guide. The code is `lib/serial.sh`.
+
 ### Glances for Home Assistant (optional, `INSTALL_GLANCES`)
 
 [Glances](https://nicolargo.github.io/glances/) is a small system monitor. Home Assistant's built-in
