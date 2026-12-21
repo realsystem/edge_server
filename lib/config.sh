@@ -192,6 +192,14 @@ MD_ALERT="${MD_ALERT:-false}"
 # and lets turbo work again.
 CPU_NO_TURBO="${CPU_NO_TURBO:-false}"
 
+# Serial console (lib/serial.sh), off unless asked for: kernel console, GRUB menu and a login prompt
+# on a built-in serial port (COM port), for reaching a headless server over a cable. Empty asks on a
+# manual run and leaves things alone on a batch run; true installs; false removes what we installed.
+SERIAL_CONSOLE="${SERIAL_CONSOLE:-}"
+SERIAL_CONSOLE_PORT="${SERIAL_CONSOLE_PORT:-auto}"
+SERIAL_CONSOLE_BAUD="${SERIAL_CONSOLE_BAUD:-115200}"
+SERIAL_GRUB_TIMEOUT="${SERIAL_GRUB_TIMEOUT:-5}"
+
 # Outside-monitor heartbeat (lib/heartbeat.sh), off unless asked for. HEARTBEAT_URL_FILE is a file
 # (mode 600) with the monitor's push URL; only its path, the name and the key are saved in
 # deploy.env, never the URL. HEARTBEAT_NAME labels the message; HEARTBEAT_URL_KEY picks a line
