@@ -2240,3 +2240,47 @@ class TestNodeWithoutFrigate:
     def test_an_empty_url_is_read_from_the_environment(self):
         env = {"TELEGRAM_BOT_TOKEN": TOKEN, "FRIGATE_URL": ""}
         assert bot.Config.from_env(env).frigate_url == ""
+
+
+class TestBootNotice:
+    """The bot says so when it starts because the server just booted (no state is kept)."""
+
+    def test_sent_when_the_host_just_booted(self, telegram, frigate, host):
+        (host / "proc" / "uptime").write_text("95.0 80.0\n")
+        b = make_bot(telegram, frigate, host)
+        b.notify_boot()
+        text = telegram.texts()[-1]
+        assert "Server rebooted" in text and "started 1m ago" in text
+        assert "UTC" in text and "check the power" in text
+        assert len(telegram.sent()) == 1
+
+    def test_silent_when_only_the_bot_restarted(self, telegram, frigate, host):
+        (host / "proc" / "uptime").write_text("86400.0 80.0\n")  # a redeploy or a crash restart
+        make_bot(telegram, frigate, host).notify_boot()
+        assert telegram.texts() == []
+
+    def test_silent_when_uptime_is_unreadable(self, telegram, frigate, host):
+        (host / "proc" / "uptime").write_text("")
+        make_bot(telegram, frigate, host).notify_boot()
+        assert telegram.texts() == []
+
+    def test_retries_while_the_network_comes_up(self, telegram, frigate, host):
+        (host / "proc" / "uptime").write_text("30.0 20.0\n")
+        telegram.routes["sendMessage"] = (502, {"ok": False, "description": "bad gateway"})
+        make_bot(telegram, frigate, host).notify_boot()
+        assert len(telegram.sent()) == 6  # gave up after six tries
+
+    def test_setting_turns_it_off(self, monkeypatch):
+        assert bot.Config.from_env({"TELEGRAM_BOT_TOKEN": TOKEN}).boot_notice is True
+        off = bot.Config.from_env({"TELEGRAM_BOT_TOKEN": TOKEN, "ALERT_BOOT": "false"})
+        assert off.boot_notice is False
+
+    def test_run_skips_it_after_a_reboot_command(self, reboot, telegram, monkeypatch):
+        started = []
+        monkeypatch.setattr(reboot, "notify_boot", lambda: started.append(1))
+        monkeypatch.setattr(reboot, "poll_once", lambda offset: (_ for _ in ()).throw(SystemExit))
+        (reboot.cfg.requests_dir / "reboot-notify").write_text("{}")  # /reboot answers that one
+        with pytest.raises(SystemExit):
+            reboot.run()
+        time.sleep(0.2)
+        assert started == []

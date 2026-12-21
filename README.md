@@ -428,6 +428,7 @@ so once when it is fixed. Disk space is checked every 5 minutes.
 | High memory use | memory used 90% or more for 5 minutes (clears below 85%) | `ALERT_MEM_PERCENT` (0 = off), `ALERT_LOAD_MINUTES` |
 | Disk failing or worn out | SMART health fails, bad sectors, SSD 80% worn | `ALERT_DISK_WEAR_PERCENT` |
 | Disk health not checked | no report for 3 days (the checker died) | |
+| Server rebooted | the bot starts when the server has been up less than 10 minutes (any boot: power loss, kernel crash, a reboot by hand; a boot started by `/reboot` gets its own "back online" message) | `ALERT_BOOT=false` |
 
 Disk health comes from `edge-smart.timer` on the host (every 6 hours, `smartmontools`).
 The bot cannot read SMART itself because its container has no access to the disks.

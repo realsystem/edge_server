@@ -144,6 +144,8 @@ TOTP_FILE_AGE = 60  # a /reboot message older than this is refused
 REBOOT_MAX_FAILURES = 3
 REBOOT_LOCKOUT = 15 * 60.0
 REBOOT_NOTIFY_MAX_AGE = 30 * 60.0
+# A bot that starts when the host has been up less than this was started by a boot: say so.
+BOOT_NOTICE_MAX_UPTIME = 10 * 60.0
 VERIFY_INTERVAL = 30.0  # how often executed actions are checked against their effect (M8)
 
 
@@ -193,6 +195,7 @@ class Config:
     alert_free_percent: float = 15.0  # alert below this much free disk; 0 = off
     alert_interval: float = 300.0  # seconds between disk checks
     alert_repeat: float = 6 * 3600.0  # seconds between reminders while the disk stays low
+    boot_notice: bool = True  # tell the owner when the bot starts because the server just booted
     watch: bool = True  # alert on Frigate down, camera offline, hot CPU, failing disk
     watch_interval: float = 60.0  # seconds between watcher checks
     alert_confirm: int = 3  # checks in a row before alerting (ignores restarts and blips)
@@ -325,6 +328,8 @@ class Config:
             alert_interval=float(env.get("ALERT_INTERVAL", cls.alert_interval)),
             alert_repeat=float(env.get("ALERT_REPEAT_HOURS", cls.alert_repeat / 3600)) * 3600,
             watch=watch,
+            boot_notice=env.get("ALERT_BOOT", "true").strip().lower()
+            not in ("false", "0", "no", "off"),
             alert_confirm=max(1, confirm),
             watch_interval=max(5.0, watch_interval),
             alert_temp_c=temp,
@@ -3118,6 +3123,33 @@ class Bot:
             "edge-reboot.service (it also refuses within 10 minutes of boot).",
         )
 
+    def notify_boot(self) -> None:
+        """Tell every owner that the server booted, when the bot starts soon after a boot.
+
+        No state is kept: a bot that starts when the host has been up only minutes was started
+        by that boot (a redeploy or a crash restart happens on a host that has been up for longer).
+        """
+        up = self.uptime()
+        if up is None or up > BOOT_NOTICE_MAX_UPTIME:
+            return
+        booted = time.strftime("%Y-%m-%d %H:%M UTC", time.gmtime(self.clock() - up))
+        text = layout.render(
+            "attention",
+            self.cfg.node,
+            "Server rebooted",
+            f"The server started {human_duration(up)} ago.",
+            [layout.pairs(("Booted", booted))],
+            "If you did not ask for this, check the power and /diag.",
+        )
+        for chat_id in sorted(self.cfg.allowed):
+            for _ in range(6):  # the network may still be coming up
+                try:
+                    self.api.call("sendMessage", {"chat_id": chat_id, "text": text})
+                    break
+                except TelegramError as e:
+                    log.info("boot notice not sent yet: %s", e)
+                    self.sleep(10)
+
     def notify_after_reboot(self) -> None:
         marker = self.cfg.requests_dir / "reboot-notify"
         try:
@@ -3308,6 +3340,10 @@ class Bot:
             len(self.cfg.allowed),
             " /reboot /redeploy /restart /logs" if self.cfg.totp_secret else "",
         )
+        # /reboot leaves a marker and notify_after_reboot answers it; any other boot gets this notice
+        rebooted_by_command = (self.cfg.requests_dir / "reboot-notify").exists()
+        if self.cfg.allowed and self.cfg.boot_notice and not rebooted_by_command:
+            threading.Thread(target=self.notify_boot, daemon=True).start()
         if self.cfg.totp_secret:
             threading.Thread(target=self.notify_after_reboot, daemon=True).start()
             self.resume_redeploy()
