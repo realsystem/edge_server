@@ -56,6 +56,10 @@ TIMEZONE="${TIMEZONE:-$(system_timezone)}"
 # removes its container but keeps its data directory, so it can be re-enabled.
 INSTALL_HOMEASSISTANT="${INSTALL_HOMEASSISTANT:-false}"
 INSTALL_MQTT="${INSTALL_MQTT:-false}"
+# Open the firewall for a network boot server on this host (its own software sets it up, for example
+# `./deploy pxe-server` of github.com/realsystem/homelab). Every deploy resets UFW, so it is a setting.
+PXE_FIREWALL="${PXE_FIREWALL:-false}"
+PXE_HTTP_PORT="${PXE_HTTP_PORT:-8069}"
 # Home Assistant container: image, network and devices (lib/homeassistant.sh)
 HOMEASSISTANT_DEFAULT_IMAGE="ghcr.io/home-assistant/home-assistant:stable"
 HOMEASSISTANT_IMAGE="${HOMEASSISTANT_IMAGE:-$HOMEASSISTANT_DEFAULT_IMAGE}"

@@ -52,6 +52,26 @@ resolve_local_subnet() {
         || fatal "LOCAL_SUBNET '$LOCAL_SUBNET' is not an IPv4 network like 10.0.0.0/24"
 }
 
+# Network boot: a client asks for DHCP (port 67) before it has an address, so these rules name the
+# interface of the local network, not its addresses.
+configure_pxe_firewall() {
+    local port dev
+    dev=$(ip -4 -o route show scope link proto kernel 2> /dev/null \
+        | awk -v net="$LOCAL_SUBNET" '$1 == net {for (i = 1; i < NF; i++) if ($i == "dev") {print $(i + 1); exit}}')
+    if [[ -z "$dev" ]]; then
+        warn "PXE_FIREWALL: no interface has the network $LOCAL_SUBNET - network boot ports stay closed"
+        return 0
+    fi
+    if [[ ! "$PXE_HTTP_PORT" =~ ^[1-9][0-9]{0,4}$ ]] || ((PXE_HTTP_PORT > 65535)); then
+        warn "PXE_HTTP_PORT '$PXE_HTTP_PORT' is not a port: using 8069"
+        PXE_HTTP_PORT=8069
+    fi
+    for port in 67 69 4011; do
+        ufw allow in on "$dev" to any port "$port" proto udp comment 'Network boot'
+    done
+    ufw allow in on "$dev" to any port "$PXE_HTTP_PORT" proto tcp comment 'Network boot'
+}
+
 configure_firewall() {
     if platform_is_omv; then
         warn "OpenMediaVault: UFW is not set up (it can conflict with OMV's firewall settings)"
@@ -83,6 +103,9 @@ configure_firewall() {
         if [[ "$HOMEASSISTANT_NETWORK" == "host" ]]; then
             ufw allow from 172.16.0.0/12 to any port 8123 proto tcp comment 'Home Assistant (containers)'
         fi
+    fi
+    if [[ "$PXE_FIREWALL" == "true" ]]; then
+        configure_pxe_firewall
     fi
 
     # Allow Tailscale interface

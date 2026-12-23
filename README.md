@@ -249,6 +249,12 @@ sudo host/mqtt-user.sh add NAME      # asks for the password; also: remove NAME,
 They are kept hashed in `/opt/edge-server/mqtt-users` and survive deploys. Every account can use
 every topic.
 
+#### Network boot server on the same machine
+
+`PXE_FIREWALL=true` opens UDP 67, 69 and 4011 and TCP `PXE_HTTP_PORT` (default `8069`) on the local network's
+interface, and keeps them open: every deploy resets the firewall. The boot server itself is not part
+of this project; `sudo ./deploy pxe-server` in [homelab](https://github.com/realsystem/homelab) sets one up.
+
 ### Ubuntu or Debian, laptop or server
 
 The deploy script runs on **Ubuntu Server 22.04, 24.04 and 26.04 LTS** (there is no version check, so newer
