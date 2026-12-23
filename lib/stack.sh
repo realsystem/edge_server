@@ -129,6 +129,7 @@ processor_bot_key() {
 create_app_stack() {
     info "Creating application stack at $APP_DIR..."
     resolve_glances
+    resolve_homeassistant
 
     mkdir -p "$APP_DIR/frigate"
     [[ "$INSTALL_MQTT" == "true" ]] && mkdir -p "$APP_DIR"/mosquitto/{config,data,log}
@@ -180,28 +181,7 @@ EOF
 EOF
         fi
         if [[ "$INSTALL_HOMEASSISTANT" == "true" ]]; then
-            cat << 'EOF'
-  #-----------------------------------------------------------------------------
-  # Home Assistant Core
-  #-----------------------------------------------------------------------------
-  homeassistant:
-    image: ghcr.io/home-assistant/home-assistant:stable
-    container_name: homeassistant
-    restart: unless-stopped
-    logging: *default-logging
-    ports:
-      - "8123:8123"
-    privileged: true
-    environment:
-      - TZ=${TIMEZONE:-America/Los_Angeles}
-    volumes:
-      - ./ha-config:/config
-      - /etc/localtime:/etc/localtime:ro
-EOF
-            if [[ "$INSTALL_MQTT" == "true" ]]; then
-                printf '    depends_on:\n      - mosquitto\n'
-            fi
-            echo
+            homeassistant_compose_block
         fi
         cat << 'EOF'
   #-----------------------------------------------------------------------------
@@ -409,6 +389,7 @@ EOF
     info "Creating Mosquitto password file..."
     docker run --rm -v "$APP_DIR/mosquitto/config:/mosquitto/config" \
         eclipse-mosquitto:2 mosquitto_passwd -b -c /mosquitto/config/passwd "$MQTT_USER" "$MQTT_PASS"
+    mqtt_add_extra_users
     chown 1883:1883 "$APP_DIR/mosquitto/config/passwd"
     chmod 600 "$APP_DIR/mosquitto/config/passwd"
     chown -R 1883:1883 "$APP_DIR/mosquitto"

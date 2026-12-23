@@ -56,6 +56,12 @@ TIMEZONE="${TIMEZONE:-$(system_timezone)}"
 # removes its container but keeps its data directory, so it can be re-enabled.
 INSTALL_HOMEASSISTANT="${INSTALL_HOMEASSISTANT:-false}"
 INSTALL_MQTT="${INSTALL_MQTT:-false}"
+# Home Assistant container: image, network and devices (lib/homeassistant.sh)
+HOMEASSISTANT_DEFAULT_IMAGE="ghcr.io/home-assistant/home-assistant:stable"
+HOMEASSISTANT_IMAGE="${HOMEASSISTANT_IMAGE:-$HOMEASSISTANT_DEFAULT_IMAGE}"
+HOMEASSISTANT_NETWORK="${HOMEASSISTANT_NETWORK:-bridge}"
+HOMEASSISTANT_DEVICES="${HOMEASSISTANT_DEVICES:-}"
+HOMEASSISTANT_DEVICES_ACTIVE=()
 # Job processor control plane (github.com/realsystem/processor): a durable job queue that
 # workers elsewhere (a GPU machine at home, say) poll over Tailscale. Off by default.
 # Its port is published on this node's Tailscale address only (PROCESSOR_BIND overrides).

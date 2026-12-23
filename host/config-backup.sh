@@ -50,7 +50,7 @@ add() { local g; for g in "$@"; do [[ -e "$g" ]] && paths+=("$g"); done; return 
 {
     add "$APP"/docker-compose.yml "$APP"/.cam "$APP"/.telegram "$APP"/deploy.env \
         "$APP"/bot-defaults.env "$APP"/frigate/config.yml "$APP"/*.sh "$APP"/smart-report.py \
-        "$APP"/*.conf
+        "$APP"/*.conf "$APP"/ha-config "$APP"/mqtt-users "$APP"/mosquitto/config
     [[ -n "$SRC" ]] && add "$SRC"/.cam "$SRC"/.telegram
     add $SYSTEM_PATHS
 }
@@ -58,7 +58,11 @@ add() { local g; for g in "$@"; do [[ -e "$g" ]] && paths+=("$g"); done; return 
 
 host=$(hostname -s 2> /dev/null || echo host)
 out="$DEST/config-${host}-$(date +%Y%m%d-%H%M%S).tar.gz"
-if tar -czf "$out.tmp" "${paths[@]}" 2> /dev/null; then
+# Home Assistant's history database is large and written all the time: left out, like its own
+# backups. tar's exit code 1 only means that a file changed while it was read.
+tar -czf "$out.tmp" --exclude='home-assistant_v2.db*' --exclude='*/ha-config/backups' \
+    --exclude='*/ha-config/deps' --exclude='*.log*' "${paths[@]}" 2> /dev/null
+if (($? <= 1)); then
     mv "$out.tmp" "$out" && chmod 600 "$out"
 else
     rm -f "$out.tmp"
