@@ -231,6 +231,24 @@ broker with `INSTALL_HOMEASSISTANT=true` / `INSTALL_MQTT=true` (environment, or
 their containers but keeps `ha-config/` and `mosquitto/`, so they can be
 switched back on later.
 
+#### Home Assistant and MQTT options
+
+| Setting | Default | |
+|---|---|---|
+| `HOMEASSISTANT_IMAGE` | `ghcr.io/home-assistant/home-assistant:stable` | Every deploy pulls the image, so `:stable` may upgrade Home Assistant. Name a version (`...:2026.11.3`) to decide that yourself. |
+| `HOMEASSISTANT_NETWORK` | `bridge` | `host` puts Home Assistant on the server's own network, which device discovery (mDNS, broadcasts) needs. The MQTT broker's address is then `127.0.0.1` instead of `mosquitto`. |
+| `HOMEASSISTANT_DEVICES` | | Devices to pass in, space-separated, for example a Zigbee stick: `/dev/serial/by-id/usb-...`. One that is not plugged in at deploy time is left out with a warning. |
+
+They are saved in `deploy.env`. The broker has one account, `MQTT_USER`. For more (one per device or
+service), run on the server:
+
+```bash
+sudo host/mqtt-user.sh add NAME      # asks for the password; also: remove NAME, list
+```
+
+They are kept hashed in `/opt/edge-server/mqtt-users` and survive deploys. Every account can use
+every topic.
+
 ### Ubuntu or Debian, laptop or server
 
 The deploy script runs on **Ubuntu Server 22.04, 24.04 and 26.04 LTS** (there is no version check, so newer
@@ -716,7 +734,7 @@ what it installed, and none can stop the rest of the deploy.
 
 | Setting | What it does |
 |---|---|
-| `CONFIG_BACKUP_DIR=/srv/.../backup` | A nightly (03:30) archive of this server's own configuration: the compose file, Frigate config, `.cam`, `.telegram`, `deploy.env`, the `edge-*` units, `fstab`, `exports`, `mdadm.conf`, the OpenMediaVault config, Tailscale state. No recordings. Newest `CONFIG_BACKUP_KEEP` (default 14) are kept; one is written at deploy time. |
+| `CONFIG_BACKUP_DIR=/srv/.../backup` | A nightly (03:30) archive of this server's own configuration: the compose file, Frigate config, `.cam`, `.telegram`, `deploy.env`, the `edge-*` units, `fstab`, `exports`, `mdadm.conf`, the OpenMediaVault config, Tailscale state, the Home Assistant folder and the MQTT accounts. No recordings, and not Home Assistant's history database. Newest `CONFIG_BACKUP_KEEP` (default 14) are kept; one is written at deploy time. |
 | `MD_ALERT=true` | Gives the software-RAID monitor (`mdmonitor`) a local alert program, so a failed disk or a degraded array lands in the system log (tag `md-alert`) and `/var/log/md-alert.log`. |
 | `CPU_NO_TURBO=true` | Keeps an Intel CPU out of turbo boost, which holds a small box (an M720q, say) at roughly 8-15 W instead of bursting higher. A oneshot unit, `edge-cpu-no-turbo.service`, writes `1` to `/sys/devices/system/cpu/intel_pstate/no_turbo` at every boot (and the deploy applies it right away). Only where that file exists; otherwise the deploy says so and does nothing. Back to `false` removes the unit and lets turbo work again at once. It costs peak CPU speed, so check the detector and camera load afterwards. |
 
@@ -725,7 +743,7 @@ sudo CONFIG_BACKUP_DIR=/srv/dev-disk-by-label-main/config-backup MD_ALERT=true .
 sudo CPU_NO_TURBO=true ./deploy-edge-server.sh   # no turbo boost
 ```
 
-The backup archive holds the camera logins and the bot token, so the folder is created root-only
+The backup archive holds the camera logins, the bot token and Home Assistant's own logins, so the folder is created root-only
 (`0700`, archives `0600`). Put it on **another disk** than the system disk: the deploy warns if it
 is on the same one, and the nightly job refuses to write if the drive it lives on is not mounted
 (instead of silently filling the system disk). To restore after a disk failure: reinstall,

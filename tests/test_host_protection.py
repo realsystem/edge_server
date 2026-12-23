@@ -232,6 +232,33 @@ class TestConfigBackupScript:
         ]
         assert all(w in names for w in wanted), names
 
+    def test_home_assistant_without_its_history_database(self, seeded, tmp_path):
+        app = seeded / "app"
+        for name in (
+            "ha-config/.storage/core.config_entries",
+            "ha-config/configuration.yaml",
+            "ha-config/home-assistant_v2.db",
+            "ha-config/home-assistant_v2.db-wal",
+            "ha-config/backups/old.tar",
+            "ha-config/home-assistant.log",
+            "mqtt-users",
+            "mosquitto/config/passwd",
+        ):
+            (app / name).parent.mkdir(parents=True, exist_ok=True)
+            (app / name).write_text("x")
+        dest = tmp_path / "with-ha"
+        r = self.run(seeded, dest)
+        assert r.returncode == 0, r.stderr
+        with tarfile.open(next(dest.glob("*.tar.gz"))) as tar:
+            names = {n.split("/app/", 1)[-1] for n in tar.getnames()}
+        assert {
+            "ha-config/.storage/core.config_entries",
+            "ha-config/configuration.yaml",
+            "mqtt-users",
+            "mosquitto/config/passwd",
+        } <= names
+        assert not [n for n in names if "_v2.db" in n or "old.tar" in n or n.endswith(".log")]
+
     def test_keeps_only_the_newest(self, seeded):
         dest = seeded / "dest"
         dest.mkdir()
