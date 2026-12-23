@@ -30,7 +30,9 @@ case "$1" in
         dir=""
         for a in "$@"; do case "$a" in *:/mosquitto/config | *:/work) dir="${a%:*}" ;; esac; done
         case "$*" in
-            *"-b -c"*) echo "${@: -2:1}:$hash" > "$dir/passwd" ;;
+            *"-b -c"*)
+                [[ ! -e "$dir/passwd" ]] || { echo "File exists." >&2; exit 1; }  # as the real one
+                echo "${@: -2:1}:$hash" > "$dir/passwd" ;;
             *"mosquitto_passwd -c"*)
                 [[ -z "${HASH_FAILS:-}" ]] || exit 1
                 read -r first; read -r again  # the tool asks twice
@@ -136,22 +138,24 @@ class TestContainer:
         assert "ports" not in ha["homeassistant"]
         assert ha["homeassistant"]["depends_on"] == ["mosquitto"]
 
-    def test_a_connected_device_is_passed_in_without_a_gpu_too(self, box):
-        # without a GPU the deploy deletes Frigate's "devices:" line, and must keep this one
+    def test_a_device_brings_the_hosts_dev(self, box):
+        # Docker ignores "devices:" paths of a privileged container: /dev/serial would be missing
         plug_in(box)
-        services, _ = stack(box, HOMEASSISTANT_DEVICES=STICK)
-        assert services["homeassistant"]["devices"] == [f"{STICK}:{STICK}"]
-        assert "devices" not in services["frigate"]
-
-    def test_a_missing_device_is_left_out_so_the_cameras_still_start(self, box):
         services, r = stack(box, HOMEASSISTANT_DEVICES=STICK)
+        assert "/dev:/dev" in services["homeassistant"]["volumes"]
+        assert "devices" not in services["homeassistant"]
+        assert "is not connected" not in r.stdout
+
+    def test_a_missing_device_warns_and_does_not_stop_the_start(self, box):
+        services, r = stack(box, HOMEASSISTANT_DEVICES=STICK)
+        assert "/dev:/dev" in services["homeassistant"]["volumes"]
         assert "devices" not in services["homeassistant"]
         assert "is not connected" in r.stdout
 
     @pytest.mark.parametrize("bad", ["/etc/shadow", "/dev/../etc/shadow", "/dev/a:/dev/b"])
     def test_only_plain_device_paths(self, box, bad):
         services, r = stack(box, HOMEASSISTANT_DEVICES=bad)
-        assert "devices" not in services["homeassistant"]
+        assert "/dev:/dev" not in services["homeassistant"]["volumes"]
         assert "is not a path under /dev" in r.stdout
 
     def test_bad_values_warn_and_use_the_default(self, box):
@@ -159,6 +163,16 @@ class TestContainer:
         assert services["homeassistant"]["image"].endswith(":stable")
         assert "network_mode" not in services["homeassistant"]
         assert "is not an image name" in r.stdout and "must be bridge or host" in r.stdout
+
+    @pytest.mark.parametrize("network,rules", [("bridge", 0), ("host", 1)])
+    def test_containers_reach_it_through_the_firewall(self, box, network, rules):
+        (box / "bin" / "ufw").write_text('#!/usr/bin/env bash\necho "ufw $*" >> "$STUB_LOG"\n')
+        (box / "bin" / "ufw").chmod(0o755)
+        env = {"INSTALL_HOMEASSISTANT": "true", "HOMEASSISTANT_NETWORK": network}
+        r = sh(box, "configure_firewall", LOCAL_SUBNET="192.0.2.0/24", **env)
+        assert r.returncode == 0, r.stdout + r.stderr
+        rule = "ufw allow from 172.16.0.0/12 to any port 8123"
+        assert (box / "log").read_text().count(rule) == rules
 
     def test_the_settings_are_saved_for_auto(self, box):
         (box / "app").mkdir()

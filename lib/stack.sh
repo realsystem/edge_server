@@ -387,6 +387,8 @@ EOF
 
     # Create password file
     info "Creating Mosquitto password file..."
+    # mosquitto_passwd -c refuses to overwrite a file. The running broker keeps its accounts in memory.
+    rm -f "$APP_DIR/mosquitto/config/passwd"
     docker run --rm -v "$APP_DIR/mosquitto/config:/mosquitto/config" \
         eclipse-mosquitto:2 mosquitto_passwd -b -c /mosquitto/config/passwd "$MQTT_USER" "$MQTT_PASS"
     mqtt_add_extra_users

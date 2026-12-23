@@ -237,7 +237,7 @@ switched back on later.
 |---|---|---|
 | `HOMEASSISTANT_IMAGE` | `ghcr.io/home-assistant/home-assistant:stable` | Every deploy pulls the image, so `:stable` may upgrade Home Assistant. Name a version (`...:2026.11.3`) to decide that yourself. |
 | `HOMEASSISTANT_NETWORK` | `bridge` | `host` puts Home Assistant on the server's own network, which device discovery (mDNS, broadcasts) needs. The MQTT broker's address is then `127.0.0.1` instead of `mosquitto`. |
-| `HOMEASSISTANT_DEVICES` | | Devices to pass in, space-separated, for example a Zigbee stick: `/dev/serial/by-id/usb-...`. One that is not plugged in at deploy time is left out with a warning. |
+| `HOMEASSISTANT_DEVICES` | | Devices Home Assistant uses, space-separated, for example a Zigbee stick: `/dev/serial/by-id/usb-...`. The container (privileged, as always) then gets the server's `/dev`, so the path is the same inside. One that is not plugged in at deploy time gives a warning. |
 
 They are saved in `deploy.env`. The broker has one account, `MQTT_USER`. For more (one per device or
 service), run on the server:
