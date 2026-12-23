@@ -8,12 +8,14 @@
 #                           broadcasts on the local network, which discovery needs. The broker is
 #                           then 127.0.0.1, not "mosquitto"
 #   HOMEASSISTANT_DEVICES   device paths to pass in, space-separated, e.g. a Zigbee stick as
-#                           /dev/serial/by-id/usb-... (the same path inside the container)
+#                           /dev/serial/by-id/usb-... (the same path inside the container). The
+#                           container is privileged, and Docker ignores "devices:" paths for
+#                           those, so it gets the host's /dev: replugging works too
 #
 # Extra MQTT accounts live hashed in $APP_DIR/mqtt-users (host/mqtt-user.sh writes it): each
 # deploy recreates the broker's password file from MQTT_USER and then adds these.
 
-# Check the settings: sets HOMEASSISTANT_DEVICES_ACTIVE to the devices that are really there.
+# Check the settings: sets HOMEASSISTANT_DEVICES_ACTIVE to the valid device paths.
 resolve_homeassistant() {
     local dev
     local -a wanted
@@ -34,17 +36,15 @@ resolve_homeassistant() {
     for dev in "${wanted[@]}"; do
         if [[ ! "$dev" =~ ^/dev/[A-Za-z0-9._/+-]+$ || "$dev" == *..* ]]; then
             warn "HOMEASSISTANT_DEVICES: '$dev' is not a path under /dev: ignored"
-        elif [[ ! -e "${DEVICE_ROOT:-}$dev" ]]; then
-            # a device that is not there makes `docker compose up` fail outright
-            warn "HOMEASSISTANT_DEVICES: $dev is not connected: Home Assistant starts without it. Plug it in and deploy again."
         else
             HOMEASSISTANT_DEVICES_ACTIVE+=("$dev")
+            [[ -e "${DEVICE_ROOT:-}$dev" ]] \
+                || warn "HOMEASSISTANT_DEVICES: $dev is not connected: Home Assistant finds it once it is plugged in"
         fi
     done
 }
 
 homeassistant_compose_block() {
-    local dev
     cat << EOF
   #-----------------------------------------------------------------------------
   # Home Assistant Core
@@ -70,11 +70,7 @@ EOF
       - /etc/localtime:/etc/localtime:ro
 EOF
     if ((${#HOMEASSISTANT_DEVICES_ACTIVE[@]} > 0)); then
-        # The comment matters: without a GPU, create_app_stack deletes every bare "devices:" line
-        printf '    devices:  # HOMEASSISTANT_DEVICES\n'
-        for dev in "${HOMEASSISTANT_DEVICES_ACTIVE[@]}"; do
-            printf '      - "%s:%s"\n' "$dev" "$dev"
-        done
+        printf '      - /dev:/dev  # for HOMEASSISTANT_DEVICES\n'
     fi
     if [[ "$INSTALL_MQTT" == "true" ]]; then
         printf '    depends_on:\n      - mosquitto\n'

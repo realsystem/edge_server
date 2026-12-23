@@ -79,6 +79,10 @@ configure_firewall() {
     fi
     if [[ "$INSTALL_HOMEASSISTANT" == "true" ]]; then
         ufw allow from "$LOCAL_SUBNET" to any port 8123 proto tcp comment 'Home Assistant'
+        # On the host's network it is behind UFW, for this machine's containers too (the bot's check)
+        if [[ "$HOMEASSISTANT_NETWORK" == "host" ]]; then
+            ufw allow from 172.16.0.0/12 to any port 8123 proto tcp comment 'Home Assistant (containers)'
+        fi
     fi
 
     # Allow Tailscale interface
