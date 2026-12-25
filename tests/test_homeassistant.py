@@ -174,6 +174,23 @@ class TestContainer:
         rule = "ufw allow from 172.16.0.0/12 to any port 8123"
         assert (box / "log").read_text().count(rule) == rules
 
+    def test_network_boot_ports_only_when_asked(self, box):
+        for name, body in {
+            "ufw": 'echo "ufw $*" >> "$STUB_LOG"',
+            "ip": 'echo "192.0.2.0/24 dev en7 proto kernel scope link src 192.0.2.5"',
+        }.items():
+            (box / "bin" / name).write_text(f"#!/usr/bin/env bash\n{body}\n")
+            (box / "bin" / name).chmod(0o755)
+        lan = {"LOCAL_SUBNET": "192.0.2.0/24"}
+        assert sh(box, "configure_firewall", **lan).returncode == 0
+        assert "Network boot" not in (box / "log").read_text()
+        assert sh(box, "configure_firewall", PXE_FIREWALL="true", **lan).returncode == 0
+        log = (box / "log").read_text()
+        for rule in ("67 proto udp", "69 proto udp", "4011 proto udp", "8069 proto tcp"):
+            assert f"ufw allow in on en7 to any port {rule}" in log
+        other = {"LOCAL_SUBNET": "198.51.100.0/24", "PXE_FIREWALL": "true"}
+        assert "stay closed" in sh(box, "configure_firewall", **other).stdout
+
     def test_the_settings_are_saved_for_auto(self, box):
         (box / "app").mkdir()
         r = sh(box, "save_settings", HOMEASSISTANT_NETWORK="host", HOMEASSISTANT_DEVICES=STICK)
