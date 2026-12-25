@@ -8,7 +8,9 @@
 detect_local_subnet() {
     local IFS=$' \t\n'
     local net dev defdev="" wired_dev="" wired_net="" via_dev="" via_net=""
-    defdev=$(ip -4 -o route show default 2> /dev/null | awk '{for (i = 1; i < NF; i++) if ($i == "dev") {print $(i + 1); exit}}')
+    # awk reads to the end: leaving early would kill ip with SIGPIPE, and pipefail the deploy
+    defdev=$(ip -4 -o route show default 2> /dev/null \
+        | awk '!d {for (i = 1; i < NF; i++) if ($i == "dev") {d = $(i + 1); break}} END {print d}')
     while read -r net _ dev _; do
         [[ "$net" =~ ^[0-9]+(\.[0-9]+){3}/[0-9]+$ && -n "$dev" ]] || continue
         if [[ "$dev" =~ ^(en|eth) ]]; then
@@ -54,10 +56,14 @@ resolve_local_subnet() {
 
 # Network boot: a client asks for DHCP (port 67) before it has an address, so these rules name the
 # interface of the local network, not its addresses.
+pxe_interface() {
+    # Reads to the end, see detect_local_subnet
+    ip -4 -o route show scope link proto kernel 2> /dev/null \
+        | awk -v net="$LOCAL_SUBNET" '!d && $1 == net {for (i = 1; i < NF; i++) if ($i == "dev") {d = $(i + 1); break}} END {print d}'
+}
+
 configure_pxe_firewall() {
-    local port dev
-    dev=$(ip -4 -o route show scope link proto kernel 2> /dev/null \
-        | awk -v net="$LOCAL_SUBNET" '$1 == net {for (i = 1; i < NF; i++) if ($i == "dev") {print $(i + 1); exit}}')
+    local port dev=$1
     if [[ -z "$dev" ]]; then
         warn "PXE_FIREWALL: no interface has the network $LOCAL_SUBNET - network boot ports stay closed"
         return 0
@@ -80,6 +86,11 @@ configure_firewall() {
     fi
     resolve_local_subnet
     info "Configuring UFW firewall..."
+    # Before the reset: a failure here must not leave the firewall off
+    local pxe_dev=""
+    if [[ "$PXE_FIREWALL" == "true" ]]; then
+        pxe_dev=$(pxe_interface) || pxe_dev=""
+    fi
 
     # Reset to defaults (idempotent)
     ufw --force reset > /dev/null
@@ -105,7 +116,7 @@ configure_firewall() {
         fi
     fi
     if [[ "$PXE_FIREWALL" == "true" ]]; then
-        configure_pxe_firewall
+        configure_pxe_firewall "$pxe_dev"
     fi
 
     # Allow Tailscale interface

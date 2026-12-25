@@ -191,6 +191,20 @@ class TestContainer:
         other = {"LOCAL_SUBNET": "198.51.100.0/24", "PXE_FIREWALL": "true"}
         assert "stay closed" in sh(box, "configure_firewall", **other).stdout
 
+    def test_network_boot_interface_with_more_networks_and_pipefail(self, box):
+        # As in the deploy script: leaving the pipe early would stop it with the firewall off
+        net = "echo 192.0.2.0/24 dev en7 proto kernel scope link src 192.0.2.5"
+        other = 'for i in {1..3000}; do echo "172.18.0.0/16 dev br-$i proto kernel"; done'
+        (box / "bin" / "ip").write_text(f"#!/usr/bin/env bash\n{net}\n{other}\n")
+        (box / "bin" / "ip").chmod(0o755)
+        r = sh(
+            box,
+            "set -euo pipefail; LOCAL_SUBNET=192.0.2.0/24; dev=$(pxe_interface); echo dev=$dev; "
+            "detect_local_subnet",
+        )
+        assert r.returncode == 0, r.stdout + r.stderr
+        assert "dev=en7\n" in r.stdout and "192.0.2.0/24 en7 wired" in r.stdout
+
     def test_the_settings_are_saved_for_auto(self, box):
         (box / "app").mkdir()
         r = sh(box, "save_settings", HOMEASSISTANT_NETWORK="host", HOMEASSISTANT_DEVICES=STICK)
