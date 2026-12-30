@@ -53,7 +53,7 @@ VERIFY_FRIGATE = true
 # Service ports
 HA_PORT = 8123
 MQTT_PORT = 1883
-FRIGATE_PORT = 5000
+FRIGATE_PORT = 8971
 
 [rollback]
 # Automatic rollback on failure

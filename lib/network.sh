@@ -81,7 +81,7 @@ configure_pxe_firewall() {
 configure_firewall() {
     if platform_is_omv; then
         warn "OpenMediaVault: UFW is not set up (it can conflict with OMV's firewall settings)"
-        warn "Frigate's web UI (port 5000) has no login: if this machine can be reached from outside your LAN, restrict it in OMV (Network > Firewall)"
+        warn "Frigate's web UI (port 8971, with login) is open to every network this machine is on: restrict it in OMV (Network > Firewall) if needed"
         return 0
     fi
     resolve_local_subnet
@@ -104,7 +104,7 @@ configure_firewall() {
 
     # Allow services from local subnet only. (Docker publishes its ports around
     # UFW; edge-docker-firewall applies the same rule to them, see install_host_helpers.)
-    ufw allow from "$LOCAL_SUBNET" to any port 5000 proto tcp comment 'Frigate'
+    ufw allow from "$LOCAL_SUBNET" to any port 8971 proto tcp comment 'Frigate'
     if [[ "$INSTALL_MQTT" == "true" ]]; then
         ufw allow from "$LOCAL_SUBNET" to any port 1883 proto tcp comment 'MQTT'
     fi

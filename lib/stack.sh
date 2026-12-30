@@ -195,10 +195,10 @@ EOF
     privileged: true
     shm_size: "256mb"
     ports:
-      - "5000:5000"   # Web UI
-      - "8554:8554"   # RTSP restream
-      - "8555:8555/tcp" # WebRTC over TCP
-      - "8555:8555/udp" # WebRTC over UDP
+      - "8971:8971"   # Web UI and API with login, HTTPS
+      # Without a login, so for this machine only (Home Assistant on the host's network, checks)
+      - "127.0.0.1:5000:5000"
+      - "127.0.0.1:8554:8554" # RTSP restream
     environment:
       - TZ=${TIMEZONE:-America/Los_Angeles}
       - FRIGATE_RTSP_PASSWORD=${FRIGATE_RTSP_PASSWORD:-}

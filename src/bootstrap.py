@@ -677,7 +677,7 @@ class Bootstrap:
             )
             if health.status == HealthStatus.HEALTHY:
                 self.progress.ok(
-                    f"Frigate: http://{self.target}:{self.config.services.frigate_port}"
+                    f"Frigate: https://{self.target}:{self.config.services.frigate_port}"
                 )
                 passed += 1
             else:
@@ -693,7 +693,7 @@ class Bootstrap:
     def _print_success(self) -> None:
         """Print success footer."""
         services = self.config.services
-        urls = {"Frigate": f"http://{self.target}:{services.frigate_port}"}
+        urls = {"Frigate": f"https://{self.target}:{services.frigate_port}"}
         if self.config.deploy.install_homeassistant:
             urls["Home Assistant"] = f"http://{self.target}:{services.ha_port}"
         if self.config.deploy.install_mqtt:

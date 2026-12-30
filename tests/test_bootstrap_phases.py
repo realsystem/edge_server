@@ -133,7 +133,7 @@ class TestOptionalServices:
         b = make()
         b._print_success()
         out = capsys.readouterr().out
-        assert "Frigate: http://192.0.2.10:5000" in out
+        assert "Frigate: https://192.0.2.10:8971" in out
         assert "Home Assistant" not in out and "MQTT" not in out
         b.config.deploy.install_homeassistant = True
         b.config.deploy.install_mqtt = True

@@ -406,7 +406,8 @@ show_summary() {
         echo
     fi
     echo "Access URLs (replace with Tailscale IP for remote access):"
-    echo "  - Frigate NVR:    http://${ip_addr}:5000"
+    echo "  - Frigate NVR:    https://${ip_addr}:8971 (login; the browser warns about its own certificate)"
+    echo "    no password yet? README: Frigate login"
     [[ "$INSTALL_HOMEASSISTANT" == "true" ]] && echo "  - Home Assistant: http://${ip_addr}:8123"
     [[ "$INSTALL_TELEGRAM_BOT" == "true" ]] && echo "  - Telegram bot:   send /status or /diag to your bot"
     if [[ "${GLANCES_ACTIVE:-false}" == "true" ]]; then
@@ -459,13 +460,13 @@ show_summary() {
     if platform_is_omv; then
         echo
         echo "OpenMediaVault: left to OMV, not changed by this deploy:"
-        echo "  - firewall (no UFW, no Docker rule): Frigate's port 5000 has no login; restrict it in OMV if needed"
+        echo "  - firewall (no UFW, no Docker rule): Frigate's web UI (port 8971, with login) is open to every network; restrict it in OMV if needed"
         echo "  - network, system time zone, drive mounts, automatic updates"
     fi
     echo
     echo "Next Steps:"
     if [[ "$(frigate_active_cameras "$APP_DIR/frigate/config.yml")" == "0" ]]; then
-        echo "  - Add your cameras: http://${ip_addr}:5000, Settings > Camera management > Add New Camera"
+        echo "  - Add your cameras: https://${ip_addr}:8971, Settings > Camera management > Add New Camera"
     fi
     if [[ "$INSTALL_HOMEASSISTANT" == "true" ]]; then
         echo "  - Complete Home Assistant onboarding at http://${ip_addr}:8123"

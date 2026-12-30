@@ -10,7 +10,7 @@
 #
 #   not touched on OMV         instead
 #   -------------------------  -------------------------------------------------------
-#   UFW and the Docker rule    skipped; port 5000 has no login, restrict it in OMV
+#   UFW and the Docker rule    skipped; restrict ports in OMV if needed
 #     in DOCKER-USER             (the rule would also cut off the user's other containers)
 #   /etc/fstab, mounting       skipped; recordings go to a folder on an OMV file system
 #   time zone                  skipped (containers still use TIMEZONE)

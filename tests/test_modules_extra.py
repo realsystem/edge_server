@@ -179,17 +179,15 @@ class TestHTTPChecks:
         with patch("services.urllib.request.urlopen", side_effect=urllib.error.URLError("refused")):
             assert ServiceChecker().check_http("http://h").message == "refused"
 
-    def test_frigate_version(self):
-        with patch(
-            "services.urllib.request.urlopen",
-            return_value=self._resp(200, json.dumps({"version": "0.14.1"}).encode()),
-        ):
+    def test_frigate_asking_for_a_login_is_healthy(self):
+        err = urllib.error.HTTPError("u", 401, "Unauthorized", {}, BytesIO())
+        with patch("services.urllib.request.urlopen", side_effect=err) as opened:
             health = ServiceChecker().check_frigate("h")
         assert health.status == HealthStatus.HEALTHY
-        assert health.message == "v0.14.1"
+        assert opened.call_args.args[0].full_url == "https://h:8971/api/version"
 
     def test_frigate_down(self):
-        with patch("services.urllib.request.urlopen", side_effect=OSError("down")):
+        with patch("services.urllib.request.urlopen", side_effect=urllib.error.URLError("down")):
             assert ServiceChecker().check_frigate("h").status == HealthStatus.UNHEALTHY
 
     def test_json_path_into_non_dict(self):
