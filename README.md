@@ -255,6 +255,18 @@ every topic.
 interface, and keeps them open: every deploy resets the firewall. The boot server itself is not part
 of this project; `sudo ./deploy pxe-server` in [homelab](https://github.com/realsystem/homelab) sets one up.
 
+#### Other software on the same machine
+
+Every deploy resets the firewall, so a rule added by hand with `ufw allow` is lost. `FIREWALL_ALLOW` keeps it: a list of
+`ADDRESS:PORT[/tcp|/udp]`, separated by spaces, each with one IPv4 address or network (default protocol `tcp`). It is saved like the
+other settings, so give it once:
+
+```bash
+sudo FIREWALL_ALLOW="192.0.2.7:8443 192.0.2.0/24:9100/tcp" ./deploy-edge-server.sh --auto-apply
+```
+
+An entry that is not valid is skipped with a warning.
+
 ### Ubuntu or Debian, laptop or server
 
 The deploy script runs on **Ubuntu Server 22.04, 24.04 and 26.04 LTS** (there is no version check, so newer

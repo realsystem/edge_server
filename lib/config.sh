@@ -60,6 +60,8 @@ INSTALL_MQTT="${INSTALL_MQTT:-false}"
 # `./deploy pxe-server` of github.com/realsystem/homelab). Every deploy resets UFW, so it is a setting.
 PXE_FIREWALL="${PXE_FIREWALL:-false}"
 PXE_HTTP_PORT="${PXE_HTTP_PORT:-8069}"
+# Ports of other software on this host: "ADDRESS:PORT[/tcp|/udp] ...", an IPv4 address or network each
+FIREWALL_ALLOW="${FIREWALL_ALLOW:-}"
 # Home Assistant container: image, network and devices (lib/homeassistant.sh)
 HOMEASSISTANT_DEFAULT_IMAGE="ghcr.io/home-assistant/home-assistant:stable"
 HOMEASSISTANT_IMAGE="${HOMEASSISTANT_IMAGE:-$HOMEASSISTANT_DEFAULT_IMAGE}"

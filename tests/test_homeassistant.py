@@ -191,6 +191,32 @@ class TestContainer:
         other = {"LOCAL_SUBNET": "198.51.100.0/24", "PXE_FIREWALL": "true"}
         assert "stay closed" in sh(box, "configure_firewall", **other).stdout
 
+    def test_extra_firewall_rules(self, box):
+        (box / "bin" / "ufw").write_text('#!/usr/bin/env bash\necho "ufw $*" >> "$STUB_LOG"\n')
+        (box / "bin" / "ufw").chmod(0o755)
+        lan = {"LOCAL_SUBNET": "192.0.2.0/24"}
+        assert sh(box, "configure_firewall", **lan).returncode == 0
+        assert "FIREWALL_ALLOW" not in (box / "log").read_text()
+        bad = ["any:22", "192.0.2.7", "192.0.2.300:80", "192.0.2.7:70000", "192.0.2.7:80/icmp", "*"]
+        allow = " ".join(["192.0.2.7:8443", *bad, "198.51.100.0/24:53/udp"])
+        r = sh(box, "set -euo pipefail; configure_firewall", FIREWALL_ALLOW=allow, **lan)
+        assert r.returncode == 0, r.stdout + r.stderr
+        log = (box / "log").read_text()
+        assert "ufw allow from 192.0.2.7 to any port 8443 proto tcp comment FIREWALL_ALLOW" in log
+        assert "ufw allow from 198.51.100.0/24 to any port 53 proto udp" in log
+        assert log.count("comment FIREWALL_ALLOW") == 2
+        for entry in bad:
+            assert f"'{entry}' is not ADDRESS:PORT" in r.stdout
+        assert log.rindex("FIREWALL_ALLOW") < log.rindex("ufw --force enable")
+
+    def test_extra_firewall_rules_are_saved_for_auto(self, box):
+        (box / "app").mkdir()
+        allow = "192.0.2.7:8443 192.0.2.8:8443"
+        assert sh(box, "save_settings", FIREWALL_ALLOW=allow).returncode == 0
+        saved = box / "app" / "deploy.env"
+        r = sh(box, f'unset FIREWALL_ALLOW; source {saved}; echo "got=$FIREWALL_ALLOW"')
+        assert f"got={allow}\n" in r.stdout
+
     def test_network_boot_interface_with_more_networks_and_pipefail(self, box):
         # As in the deploy script: leaving the pipe early would stop it with the firewall off
         net = "echo 192.0.2.0/24 dev en7 proto kernel scope link src 192.0.2.5"
