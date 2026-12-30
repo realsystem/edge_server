@@ -364,9 +364,9 @@ start_services() {
     # Frigate only reads its config at start-up
     if [[ -n "${FRIGATE_CONFIG_HASH_BEFORE:-}" ]] && [[ -f "$APP_DIR/frigate/config.yml" ]]; then
         local hash_now
-        hash_now=$(frigate_config_hash)
+        hash_now=$(sha256sum "$APP_DIR/frigate/config.yml" | cut -d' ' -f1)
         if [[ "$hash_now" != "$FRIGATE_CONFIG_HASH_BEFORE" ]]; then
-            info "Frigate config or camera passwords changed - restarting Frigate"
+            info "Frigate config changed - restarting Frigate"
             docker compose restart frigate
         fi
     fi

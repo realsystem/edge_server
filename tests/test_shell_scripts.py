@@ -1021,8 +1021,6 @@ class TestDiscoverCamerasWrapper:
         (app / "frigate").mkdir(parents=True)
         cfg = app / "frigate" / "config.yml"
         cfg.write_text("cameras:\n")
-        compose = app / "docker-compose.yml"
-        compose.write_text("      - ./frigate-secrets:/run/secrets:ro\n")
         cam = tmp_path / "x.cam"
         cam.write_text("a:b\n")
         py = stub_path / "python3"
@@ -1045,35 +1043,6 @@ class TestDiscoverCamerasWrapper:
         result = run_bash(str(self.WRAPPER), env=env)
         assert result.returncode == 0, result.stderr
         assert "docker compose restart frigate" in (stub_path / "log").read_text()
-        # 3) --sync changes only a password file -> Frigate restarted
-        (stub_path / "log").write_text("")
-        (app / "frigate-secrets").mkdir()
-        py.write_text(
-            '#!/usr/bin/env bash\necho "python3 $*" >> "$STUB_LOG"\n'
-            f"echo new > {app}/frigate-secrets/FRIGATE_CAM_10_0_0_5\n"
-        )
-        result = run_bash(f"{self.WRAPPER} --sync", env=env)
-        assert result.returncode == 0, result.stderr
-        log = (stub_path / "log").read_text()
-        assert "--sync" in log and "--apply" not in log
-        assert "docker compose restart frigate" in log
-        # 4) two different .cam files: refuse
-        (app / ".cam").write_text("a:other\n")
-        result = run_bash(f"{self.WRAPPER} --sync", env=env)
-        assert result.returncode == 1 and "differ" in result.stderr
-        # 4b) no .cam at all: --sync makes the one in the app folder, never one in the checkout
-        (app / ".cam").unlink()
-        if not (REPO / ".cam").exists():
-            (stub_path / "log").write_text("")
-            result = run_bash(f"{self.WRAPPER} --sync", env={**env, "CAM_CREDENTIALS_FILE": ""})
-            assert result.returncode == 0, result.stderr
-            assert f"--credentials {app}/.cam" in (stub_path / "log").read_text()
-        (app / ".cam").write_text("a:other\n")
-        # 5) a stack from before the password files: refuse, change nothing
-        (app / ".cam").unlink()
-        compose.write_text("services: {}\n")
-        result = run_bash(f"{self.WRAPPER} --sync", env=env)
-        assert result.returncode == 1 and "deploy-edge-server.sh first" in result.stderr
 
     @pytest.mark.skipif(os.geteuid() != 0, reason="wrapper only runs as root")
     def test_missing_cam_file(self, tmp_path):
@@ -1527,28 +1496,6 @@ class TestFrigateObjectsAndRetention:
         _, result = self.stack(stub_path, tmp_path, FRIGATE_CONFIG_MERGE="false")
         assert (frigate / "config.yml").read_text() == CUSTOM_FRIGATE
         assert "FRIGATE_CONFIG_MERGE=false" in result.stdout
-
-    def test_camera_password_files(self, stub_path, tmp_path):
-        """The stack mounts them, only root can read them, Frigate's check gets them too, and a
-        changed one changes the hash that decides about a restart."""
-        frigate = tmp_path / "app" / "frigate"
-        frigate.mkdir(parents=True)
-        (frigate / "config.yml").write_text(CUSTOM_FRIGATE)
-        self.stack(stub_path, tmp_path, FRIGATE_DETECTOR="openvino-cpu")
-        secrets = tmp_path / "app" / "frigate-secrets"
-        assert stat.S_IMODE(secrets.stat().st_mode) == 0o700
-        compose = yaml.safe_load((tmp_path / "app" / "docker-compose.yml").read_text())
-        assert "./frigate-secrets:/run/secrets:ro" in compose["services"]["frigate"]["volumes"]
-        assert f"-v {secrets}:/run/secrets:ro" in (stub_path / "log").read_text()
-        env = {"EDGE_SERVER_DIR": str(tmp_path / "app")}
-        hashes = []
-        for password in ("", "one", "two"):
-            if password:
-                (secrets / "FRIGATE_CAM_10_0_0_4").write_text(password)
-            r = run_sourced("deploy-edge-server.sh", "frigate_config_hash", stub_path, env)
-            assert r.returncode == 0, r.stderr
-            hashes.append(r.stdout.strip().splitlines()[-1])
-        assert len(set(hashes)) == 3
 
     def test_a_config_frigate_rejects_is_not_applied(self, stub_path, tmp_path):
         frigate = tmp_path / "app" / "frigate"
@@ -4025,3 +3972,60 @@ class TestOpenMediaVault:
         assert ip.index("if is_omv; then") < ip.index('read -rp "Configure static IP?')
         fmt = setup[setup.index('format_drive="n"') :]
         assert fmt.index("if is_omv; then") < fmt.index('read -rp "Format external drive')
+
+
+# --------------------------------------------------------------------------
+# Camera passwords that --sync of #99/#100 moved to files go back into config.yml
+# --------------------------------------------------------------------------
+
+
+class TestRestoreCameraPasswords:
+    CONFIG = (
+        "cameras:\n  yard:\n    ffmpeg:\n      inputs:\n"
+        '        - path: "rtsp://a{{b:{FRIGATE_CAM_10_0_0_4}@10.0.0.4:554/main"\n'
+        "        - path: rtsp://admin:{FRIGATE_CAM_10_0_0_5}@10.0.0.5:554/main\n"
+        "        - path: 'rtsp://admin:{FRIGATE_CAM_10_0_0_6}@10.0.0.6:554/main'\n"
+        "        - path: rtsp://admin:{FRIGATE_RTSP_PASSWORD}@10.0.0.7:554/main\n"
+    )
+
+    def run(self, tmp_path, files):
+        (tmp_path / "frigate").mkdir()
+        cfg = tmp_path / "frigate" / "config.yml"
+        cfg.write_text(self.CONFIG)
+        folder = tmp_path / "frigate-secrets"
+        folder.mkdir()
+        for name, text in files.items():
+            (folder / name).write_text(text)
+        script = (
+            'info() { echo "$*"; }; fatal() { echo "$*" >&2; exit 1; }; . lib/frigate.sh; '
+            f'APP_DIR={tmp_path}; restore_camera_passwords "{cfg}"'
+        )
+        return run_bash(f"set -euo pipefail; {script}"), cfg, folder
+
+    def test_puts_them_back_and_removes_the_files(self, tmp_path):
+        files = {
+            "FRIGATE_CAM_10_0_0_4": 'a"b\\{c}',
+            "FRIGATE_CAM_10_0_0_5": "p@s#{x}",
+            "FRIGATE_CAM_10_0_0_6": "it's",
+        }
+        result, cfg, folder = self.run(tmp_path, files)
+        assert result.returncode == 0, result.stderr
+        paths = [
+            i["path"]
+            for i in yaml.safe_load(cfg.read_text())["cameras"]["yard"]["ffmpeg"]["inputs"]
+        ]
+        assert paths == [
+            'rtsp://a{{b:a"b\\{{c}}@10.0.0.4:554/main',
+            "rtsp://admin:p@s#{{x}}@10.0.0.5:554/main",
+            "rtsp://admin:it's@10.0.0.6:554/main",
+            "rtsp://admin:{FRIGATE_RTSP_PASSWORD}@10.0.0.7:554/main",
+        ]
+        assert cfg.stat().st_mode & 0o777 == 0o600
+        assert not folder.exists()
+        assert "p@s" not in result.stdout + result.stderr
+
+    def test_a_missing_file_stops_the_deploy_and_changes_nothing(self, tmp_path):
+        result, cfg, folder = self.run(tmp_path, {"FRIGATE_CAM_10_0_0_4": "one"})
+        assert result.returncode == 1 and "nothing changed" in result.stderr
+        assert cfg.read_text() == self.CONFIG
+        assert (folder / "FRIGATE_CAM_10_0_0_4").exists()

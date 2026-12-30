@@ -310,15 +310,6 @@ frigate_apply_settings() {
     return 0
 }
 
-# Changes when Frigate has to be restarted: its config, or a camera password (files that
-# tools/camera_discovery.py makes from .cam). Prints nothing without a config.
-frigate_config_hash() {
-    [[ -f "$APP_DIR/frigate/config.yml" ]] || return 0
-    # no password files yet is not an error
-    { cat "$APP_DIR/frigate/config.yml" "$APP_DIR"/frigate-secrets/FRIGATE_* 2> /dev/null || true; } \
-        | sha256sum | cut -d' ' -f1
-}
-
 # Ask Frigate itself whether it accepts a config. 0 = accepted, or cannot be told here.
 frigate_accepts() {
     local file="$1" scratch
@@ -326,13 +317,52 @@ frigate_accepts() {
     docker image inspect "$FRIGATE_IMAGE" > /dev/null 2>&1 || docker pull -q "$FRIGATE_IMAGE" > /dev/null 2>&1 || return 0
     scratch=$(mktemp)
     cp "$file" "$scratch"
-    local -a secrets=()
-    [[ -d "$APP_DIR/frigate-secrets" ]] && secrets=(-v "$APP_DIR/frigate-secrets:/run/secrets:ro")
-    docker run --rm ${secrets[@]+"${secrets[@]}"} -v "$scratch:/config/config.yml" --entrypoint python3 "$FRIGATE_IMAGE" \
+    docker run --rm -v "$scratch:/config/config.yml" --entrypoint python3 "$FRIGATE_IMAGE" \
         -u -m frigate --validate-config > /dev/null 2>&1
     local rc=$?
     rm -f "$scratch"
     return "$rc"
+}
+
+# For one day (#99, #100) discover-cameras.sh --sync kept the camera passwords in files of their
+# own, with {FRIGATE_CAM_<ip>} in the config. Put them back where Frigate has them: in the config.
+restore_camera_passwords() {
+    local cfg="$1" dir="$APP_DIR/frigate-secrets"
+    if grep -q '{FRIGATE_CAM_' "$cfg"; then
+        python3 - "$cfg" "$dir" << 'PY' || fatal "Could not put the camera passwords back into $cfg (nothing changed). Restore a config.yml.bak.* next to it, then deploy again"
+import json, os, re, sys
+
+cfg, folder = sys.argv[1:]
+
+def value(match):
+    quote, before, name = match.groups()
+    with open(os.path.join(folder, name)) as f:
+        text = f.read().replace("{", "{{").replace("}", "}}")  # Frigate's escape for braces
+    if quote == '"':
+        text = json.dumps(text, ensure_ascii=False)[1:-1]
+    elif quote == "'":
+        text = text.replace("'", "''")
+    return quote + before + text
+
+with open(cfg) as f:
+    old = f.read()
+new = re.sub(r"""(["']?)(rtsp://(?:[^\s{]|\{\{)*)\{(FRIGATE_CAM_\w+)\}""", value, old)
+if "{FRIGATE_CAM_" in new:
+    sys.exit("a placeholder is left")
+tmp = cfg + ".tmp"
+with open(os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600), "w") as f:
+    f.write(new)
+os.replace(tmp, cfg)
+PY
+        info "Camera passwords are back in $cfg"
+        if head -n 1 "$APP_DIR/.cam" 2> /dev/null | grep -q '^# Camera logins, one per line'; then
+            info "$APP_DIR/.cam was made by discover-cameras.sh --sync and is not needed any more: you can delete it"
+        fi
+    fi
+    if [[ -d "$dir" ]]; then
+        rm -f "$dir"/FRIGATE_CAM_*
+        rmdir "$dir" 2> /dev/null || true
+    fi
 }
 
 # A config that holds cameras: set the owned settings in it. The candidate is checked with

@@ -10,7 +10,6 @@ import stat
 import threading
 import xml.etree.ElementTree as ET
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
-from pathlib import Path
 
 import pytest
 import yaml
@@ -451,19 +450,15 @@ cameras:
 """
 
 
-def as_frigate(path, secrets):
-    """The address Frigate uses: its own substitution of the files in /run/secrets."""
-    return path.format(**{f.name: f.read_text().strip() for f in secrets.glob("FRIGATE_*")})
-
-
 class TestFrigateConfig:
-    def test_camera_yaml_is_valid_and_has_no_password(self):
+    def test_camera_yaml_is_valid_and_password_not_encoded(self):
         block = yaml.safe_load(cd.camera_yaml("reolink_20", make_cam(), indent=0))
         cam = block["reolink_20"]
         record, detect = cam["ffmpeg"]["inputs"]
         assert record == {
-            # Frigate fills this in from /run/secrets/FRIGATE_CAM_192_168_1_20
-            "path": "rtsp://admin:{FRIGATE_CAM_192_168_1_20}@192.168.1.20:554/main",
+            # raw password (Frigate encodes it itself); braces doubled for
+            # Frigate's {FRIGATE_*} substitution
+            "path": "rtsp://admin:p@ss/{{x}}@192.168.1.20:554/main",
             "roles": ["record"],
         }
         assert detect["roles"] == ["detect"]
@@ -474,36 +469,34 @@ class TestFrigateConfig:
         assert "p@ss" not in text and "admin:***@" in text
 
     @pytest.mark.parametrize("password", ["#", "p#ss", "a%23b", "x?y/z", "p@ss:w", "with space"])
-    def test_password_round_trips_through_frigate_encoding(self, password, tmp_path):
-        # What Frigate does with the path: {FRIGATE_*} from the files in /run/secrets,
-        # then URL-encode the password (quote_plus). The file must have the password
-        # exactly as typed, i.e. no double encoding.
-        creds = cd.CredentialSet(by_host={"10.0.0.1": cd.Credential("admin", password)})
-        path = cd.with_credentials("rtsp://10.0.0.1:554/s", creds.by_host["10.0.0.1"])
-        cd.write_secrets(tmp_path / "s", creds, "")
-        formatted = as_frigate(path, tmp_path / "s")
+    def test_password_round_trips_through_frigate_encoding(self, password):
+        # What Frigate does with the path: str.format for {FRIGATE_*} vars,
+        # then URL-encode the password (quote_plus). Decoding that must give
+        # the original password back, i.e. no double encoding.
+        path = cd.with_credentials("rtsp://10.0.0.1:554/s", cd.Credential("admin", password))
+        formatted = path.format()
         userinfo = formatted[len("rtsp://") : formatted.rindex("@")]
         assert userinfo.split(":", 1)[1] == password
         assert formatted.endswith("@10.0.0.1:554/s")
 
-    def test_raw_password_reaches_frigate_exactly_as_typed(self, tmp_path):
+    def test_raw_password_reaches_config_yml_exactly_as_frigate_expects(self):
         # An incident: a trailing '#' was "fixed" to %23 by hand, Frigate encoded that again
         # (%2523), the camera answered 401 and repeated failed logins locked it for a while.
-        # The password file holds it as typed; Frigate URL-encodes it itself.
+        # config.yml holds the raw password, with only '{' and '}' doubled for Frigate's own
+        # {FRIGATE_*} substitution; Frigate URL-encodes it itself.
         password = "Ab#;{x}#"
         cam = make_cam(password=password)
         text = cd.insert_cameras("cameras:\n", [("reolink_20", cam)])
         assert "%23" not in text and "%25" not in text
         data = yaml.safe_load(text)
         path = data["cameras"]["reolink_20"]["ffmpeg"]["inputs"][0]["path"]
-        assert "Ab#" not in text
-        creds = cd.CredentialSet(by_host={cam.host: cam.credential})
-        cd.write_secrets(tmp_path / "s", creds, text)
-        assert as_frigate(path, tmp_path / "s") == "rtsp://admin:Ab#;{x}#@192.168.1.20:554/main"
+        assert path == "rtsp://admin:Ab#;{{x}}#@192.168.1.20:554/main"
+        # Frigate runs the path through str.format: the doubled braces become single again
+        assert path.format() == "rtsp://admin:Ab#;{x}#@192.168.1.20:554/main"
 
     def test_existing_userinfo_replaced(self):
         uri = cd.with_credentials("rtsp://old:old@10.0.0.1/x", cd.Credential("u", "p"))
-        assert uri == "rtsp://u:{FRIGATE_CAM_10_0_0_1}@10.0.0.1/x"
+        assert uri == "rtsp://u:p@10.0.0.1/x"
 
     def test_insert_into_template(self):
         new = cd.insert_cameras(TEMPLATE, [("reolink_20", make_cam())])
@@ -578,184 +571,6 @@ class TestFrigateConfig:
         assert not list(tmp_path.glob("config.yml.bak.*"))
 
 
-# ----------------------------------------------------- passwords only in .cam
-
-
-class TestSync:
-    """``--sync``: .cam is the only place to edit a password."""
-
-    CONFIG = (
-        "cameras:\n"
-        "  yard:\n    ffmpeg:\n      inputs:\n"
-        '        - path: "rtsp://admin:one@10.0.0.4:554/main"\n          roles: [record]\n'
-        "        - path: rtsp://admin:one@10.0.0.4:554/sub\n          roles: [detect]\n"
-        "  door:\n    ffmpeg:\n      inputs:\n"
-        "        - path: rtsp://admin:two@10.0.0.5:554/main\n          roles: [record, detect]\n"
-    )
-
-    @pytest.fixture
-    def site(self, tmp_path):
-        cam, cfg = tmp_path / ".cam", tmp_path / "frigate" / "config.yml"
-        cfg.parent.mkdir()
-        cfg.write_text(self.CONFIG)
-        cfg.chmod(0o600)
-
-        def sync(text):
-            cam.write_text(text)
-            cam.chmod(0o600)
-            return cd.main(["--credentials", str(cam), "--config", str(cfg), "--sync"])
-
-        return cfg, tmp_path / "frigate-secrets", sync
-
-    @staticmethod
-    def paths(cfg, secrets):
-        cams = yaml.safe_load(cfg.read_text())["cameras"].values()
-        return [as_frigate(i["path"], secrets) for c in cams for i in c["ffmpeg"]["inputs"]]
-
-    def test_moves_the_passwords_and_frigate_sees_the_same_addresses(self, site, capsys):
-        cfg, secrets, sync = site
-        before = self.paths(cfg, secrets)
-        assert sync("10.0.0.4 admin:one\n10.0.0.5 admin:two\n") == 0
-        assert ":one@" not in cfg.read_text() and ":two@" not in cfg.read_text()
-        assert self.paths(cfg, secrets) == before
-        assert stat.S_IMODE((secrets / "FRIGATE_CAM_10_0_0_4").stat().st_mode) == 0o600
-        assert stat.S_IMODE(secrets.stat().st_mode) == 0o700
-        out = capsys.readouterr()
-        assert "one" not in (out.out + out.err).replace("done", "")
-
-    def test_a_new_password_needs_only_the_credentials_file(self, site):
-        cfg, secrets, sync = site
-        sync("10.0.0.4 admin:one\n10.0.0.5 admin:two\n")
-        text = cfg.read_text()
-        assert sync("10.0.0.4 admin:n#w{1}\n10.0.0.5 admin:two\n") == 0
-        assert cfg.read_text() == text
-        assert self.paths(cfg, secrets) == [
-            "rtsp://admin:n#w{1}@10.0.0.4:554/main",
-            "rtsp://admin:n#w{1}@10.0.0.4:554/sub",
-            "rtsp://admin:two@10.0.0.5:554/main",
-        ]
-
-    def test_nothing_to_do_writes_nothing(self, site, capsys):
-        cfg, secrets, sync = site
-        cams = "10.0.0.4 admin:one\n10.0.0.5 admin:two\n"
-        sync(cams)
-        capsys.readouterr()
-        backups = list(cfg.parent.glob("*.bak.*"))
-        assert sync(cams) == 0
-        assert "already up to date" in capsys.readouterr().out
-        assert list(cfg.parent.glob("*.bak.*")) == backups
-
-    def test_a_different_password_is_left_alone_and_reported(self, site, capsys):
-        cfg, secrets, sync = site
-        assert sync("10.0.0.4 admin:STALE\n10.0.0.5 admin:two\n") == 1
-        assert cfg.read_text().count(":one@10.0.0.4") == 2
-        assert "{FRIGATE_CAM_10_0_0_5}" in cfg.read_text()
-        err = capsys.readouterr().err
-        assert "10.0.0.4" in err and "STALE" not in err
-
-    def test_makes_the_credentials_file_from_the_config(self, site, tmp_path, capsys):
-        # a server whose cameras were typed into config.yml and that never had a .cam
-        cfg, secrets, _ = site
-        cfg.write_text(
-            self.CONFIG.replace("admin:two@", "admin:t#w{{o}}@x@")
-            + "  placeholder_camera:\n    enabled: false\n    ffmpeg:\n      inputs:\n"
-            "        - path: rtsp://user:password@camera-ip:554/stream\n          roles: [detect]\n"
-            "  # path: rtsp://admin:old@10.0.0.9:554/main\n"
-        )
-        cam = tmp_path / ".cam"
-        args = ["--credentials", str(cam), "--config", str(cfg), "--sync"]
-        assert cd.main(args) == 0
-        assert stat.S_IMODE(cam.stat().st_mode) == 0o600
-        logins = [ln for ln in cam.read_text().splitlines() if not ln.startswith("#")]
-        assert logins == ["10.0.0.4 admin:one", "10.0.0.5 admin:t#w{o}@x"]
-        assert cfg.read_text().count("{FRIGATE_CAM_") == 3
-        assert "rtsp://user:password@camera-ip:554/stream" in cfg.read_text()
-        assert (secrets / "FRIGATE_CAM_10_0_0_5").read_text() == "t#w{o}@x"
-        out = capsys.readouterr()
-        assert "t#w" not in out.out + out.err
-        # the second run has nothing left to do
-        made = cam.read_text()
-        assert cd.main(args) == 0 and cam.read_text() == made
-        assert "already up to date" in capsys.readouterr().out
-
-    def test_adds_only_the_cameras_that_have_no_line(self, site, tmp_path):
-        cfg, _, sync = site
-        assert sync("# mine\n10.0.0.4 admin:one") == 0
-        assert (tmp_path / ".cam").read_text() == (
-            "# mine\n10.0.0.4 admin:one\n10.0.0.5 admin:two\n"
-        )
-        assert cfg.read_text().count("{FRIGATE_CAM_") == 3
-
-    def test_two_logins_for_one_camera_are_left_alone(self, site, tmp_path, capsys):
-        cfg, _, _ = site
-        cfg.write_text(self.CONFIG.replace("admin:one@10.0.0.4:554/sub", "admin:x1@10.0.0.4/sub"))
-        cam = tmp_path / ".cam"
-        assert cd.main(["--credentials", str(cam), "--config", str(cfg), "--sync"]) == 1
-        assert "10.0.0.4" not in cam.read_text() and "10.0.0.5 admin:two" in cam.read_text()
-        assert "admin:one@" in cfg.read_text() and "admin:x1@" in cfg.read_text()
-        assert "10.0.0.4: different logins" in capsys.readouterr().err
-
-    def test_a_missing_login_keeps_the_old_file(self, site, capsys):
-        # Frigate does not start when a placeholder has no value
-        cfg, secrets, sync = site
-        sync("10.0.0.4 admin:one\n10.0.0.5 admin:two\n")
-        assert sync("10.0.0.4 admin:one\n") == 1
-        assert (secrets / "FRIGATE_CAM_10_0_0_5").read_text() == "two"
-        assert "10.0.0.5: no login" in capsys.readouterr().err
-
-    def test_a_camera_that_is_gone_leaves_no_password_behind(self, site):
-        cfg, secrets, sync = site
-        sync("10.0.0.4 admin:one\n10.0.0.5 admin:two\n10.0.0.9 admin:nine\n")
-        assert (secrets / "FRIGATE_CAM_10_0_0_9").exists()
-        sync("10.0.0.4 admin:one\n10.0.0.5 admin:two\n")
-        assert not (secrets / "FRIGATE_CAM_10_0_0_9").exists()
-
-    def test_the_fallback_login_and_a_changed_address(self, site):
-        cfg, secrets, sync = site
-        cfg.write_text(self.CONFIG.replace(":two@", ":one@"))
-        assert sync("admin:one\n") == 0
-        cfg.write_text(cfg.read_text().replace("@10.0.0.5:", "@10.0.0.6:"))
-        assert sync("admin:one\n") == 0
-        assert self.paths(cfg, secrets)[2] == "rtsp://admin:one@10.0.0.6:554/main"
-
-    def test_other_placeholders_and_comments_stay(self, site):
-        cfg, secrets, sync = site
-        own = "  # - path: rtsp://user:password@10.0.0.4:554/x\n"
-        shared = self.CONFIG.replace(":two@", ":{FRIGATE_RTSP_PASSWORD}@")
-        cfg.write_text(shared + own)
-        assert sync("10.0.0.4 admin:one\n") == 0
-        assert own in cfg.read_text() and "{FRIGATE_RTSP_PASSWORD}" in cfg.read_text()
-
-    def test_quoted_yaml_forms_are_recognised(self, site):
-        cfg, secrets, sync = site
-        cfg.write_text(
-            "cameras:\n  a:\n    ffmpeg:\n      inputs:\n"
-            '        - path: "rtsp://admin:a\\"b{{c}}@10.0.0.4:554/m"\n'
-            "        - path: 'rtsp://admin:a\"b{{c}}@10.0.0.4:554/s'\n"
-        )
-        assert sync('10.0.0.4 admin:a"b{c}\n') == 0
-        assert self.paths(cfg, secrets)[0] == 'rtsp://admin:a"b{c}@10.0.0.4:554/m'
-        assert 'a"b' not in cfg.read_text() and 'a\\"b' not in cfg.read_text()
-
-    def test_a_later_fallback_login_needs_its_own_line(self, setup, capsys):
-        # the password files are made from .cam, which would give this camera the first login
-        cfg, base = setup
-        creds = Path(base[1])
-        creds.write_text(f"{USER}:wrong\n{USER}:{PASSWORD}\n")
-        assert cd.main([*base, "--apply", "--try-all-logins"]) == 0
-        assert "needs its own" in capsys.readouterr().out
-        assert cfg.read_text() == TEMPLATE
-
-    def test_apply_refreshes_a_changed_password(self, setup):
-        cfg, base = setup
-        assert cd.main([*base, "--apply"]) == 0
-        secret = cfg.absolute().parent.parent / "frigate-secrets" / "FRIGATE_CAM_127_0_0_1"
-        assert secret.read_text() == PASSWORD and PASSWORD not in cfg.read_text()
-        secret.write_text("old")
-        assert cd.main([*base, "--apply"]) == 0
-        assert secret.read_text() == PASSWORD
-
-
 # ----------------------------------------------------------------------- CLI
 
 
@@ -764,8 +579,7 @@ def setup(tmp_path, camera):
     creds = tmp_path / ".cam"
     creds.write_text(f"127.0.0.1 {USER}:{PASSWORD}\n")
     creds.chmod(0o600)
-    cfg = tmp_path / "frigate" / "config.yml"
-    cfg.parent.mkdir()
+    cfg = tmp_path / "config.yml"
     cfg.write_text(TEMPLATE)
     base = ["--credentials", str(creds), "--config", str(cfg), "--host", f"127.0.0.1:{camera.port}"]
     return cfg, base
@@ -870,8 +684,10 @@ class TestMain:
         assert "WARNING" not in out  # warning goes to stderr
 
     def test_missing_config_with_apply(self, setup, tmp_path):
-        cfg, base = setup
-        args = [a if a != str(cfg) else str(tmp_path / "nope.yml") for a in base]
+        _, base = setup
+        args = [
+            a if a != str(tmp_path / "config.yml") else str(tmp_path / "nope.yml") for a in base
+        ]
         assert cd.main([*args, "--apply"]) == 2
 
     def test_apply_failure_reports(self, setup, monkeypatch):
