@@ -310,6 +310,15 @@ frigate_apply_settings() {
     return 0
 }
 
+# Changes when Frigate has to be restarted: its config, or a camera password (files that
+# tools/camera_discovery.py makes from .cam). Prints nothing without a config.
+frigate_config_hash() {
+    [[ -f "$APP_DIR/frigate/config.yml" ]] || return 0
+    # no password files yet is not an error
+    { cat "$APP_DIR/frigate/config.yml" "$APP_DIR"/frigate-secrets/FRIGATE_* 2> /dev/null || true; } \
+        | sha256sum | cut -d' ' -f1
+}
+
 # Ask Frigate itself whether it accepts a config. 0 = accepted, or cannot be told here.
 frigate_accepts() {
     local file="$1" scratch
@@ -317,7 +326,9 @@ frigate_accepts() {
     docker image inspect "$FRIGATE_IMAGE" > /dev/null 2>&1 || docker pull -q "$FRIGATE_IMAGE" > /dev/null 2>&1 || return 0
     scratch=$(mktemp)
     cp "$file" "$scratch"
-    docker run --rm -v "$scratch:/config/config.yml" --entrypoint python3 "$FRIGATE_IMAGE" \
+    local -a secrets=()
+    [[ -d "$APP_DIR/frigate-secrets" ]] && secrets=(-v "$APP_DIR/frigate-secrets:/run/secrets:ro")
+    docker run --rm ${secrets[@]+"${secrets[@]}"} -v "$scratch:/config/config.yml" --entrypoint python3 "$FRIGATE_IMAGE" \
         -u -m frigate --validate-config > /dev/null 2>&1
     local rc=$?
     rm -f "$scratch"

@@ -1021,6 +1021,8 @@ class TestDiscoverCamerasWrapper:
         (app / "frigate").mkdir(parents=True)
         cfg = app / "frigate" / "config.yml"
         cfg.write_text("cameras:\n")
+        compose = app / "docker-compose.yml"
+        compose.write_text("      - ./frigate-secrets:/run/secrets:ro\n")
         cam = tmp_path / "x.cam"
         cam.write_text("a:b\n")
         py = stub_path / "python3"
@@ -1043,6 +1045,27 @@ class TestDiscoverCamerasWrapper:
         result = run_bash(str(self.WRAPPER), env=env)
         assert result.returncode == 0, result.stderr
         assert "docker compose restart frigate" in (stub_path / "log").read_text()
+        # 3) --sync changes only a password file -> Frigate restarted
+        (stub_path / "log").write_text("")
+        (app / "frigate-secrets").mkdir()
+        py.write_text(
+            '#!/usr/bin/env bash\necho "python3 $*" >> "$STUB_LOG"\n'
+            f"echo new > {app}/frigate-secrets/FRIGATE_CAM_10_0_0_5\n"
+        )
+        result = run_bash(f"{self.WRAPPER} --sync", env=env)
+        assert result.returncode == 0, result.stderr
+        log = (stub_path / "log").read_text()
+        assert "--sync" in log and "--apply" not in log
+        assert "docker compose restart frigate" in log
+        # 4) two different .cam files: refuse
+        (app / ".cam").write_text("a:other\n")
+        result = run_bash(f"{self.WRAPPER} --sync", env=env)
+        assert result.returncode == 1 and "differ" in result.stderr
+        # 5) a stack from before the password files: refuse, change nothing
+        (app / ".cam").unlink()
+        compose.write_text("services: {}\n")
+        result = run_bash(f"{self.WRAPPER} --sync", env=env)
+        assert result.returncode == 1 and "deploy-edge-server.sh first" in result.stderr
 
     @pytest.mark.skipif(os.geteuid() != 0, reason="wrapper only runs as root")
     def test_missing_cam_file(self, tmp_path):
@@ -1496,6 +1519,28 @@ class TestFrigateObjectsAndRetention:
         _, result = self.stack(stub_path, tmp_path, FRIGATE_CONFIG_MERGE="false")
         assert (frigate / "config.yml").read_text() == CUSTOM_FRIGATE
         assert "FRIGATE_CONFIG_MERGE=false" in result.stdout
+
+    def test_camera_password_files(self, stub_path, tmp_path):
+        """The stack mounts them, only root can read them, Frigate's check gets them too, and a
+        changed one changes the hash that decides about a restart."""
+        frigate = tmp_path / "app" / "frigate"
+        frigate.mkdir(parents=True)
+        (frigate / "config.yml").write_text(CUSTOM_FRIGATE)
+        self.stack(stub_path, tmp_path, FRIGATE_DETECTOR="openvino-cpu")
+        secrets = tmp_path / "app" / "frigate-secrets"
+        assert stat.S_IMODE(secrets.stat().st_mode) == 0o700
+        compose = yaml.safe_load((tmp_path / "app" / "docker-compose.yml").read_text())
+        assert "./frigate-secrets:/run/secrets:ro" in compose["services"]["frigate"]["volumes"]
+        assert f"-v {secrets}:/run/secrets:ro" in (stub_path / "log").read_text()
+        env = {"EDGE_SERVER_DIR": str(tmp_path / "app")}
+        hashes = []
+        for password in ("", "one", "two"):
+            if password:
+                (secrets / "FRIGATE_CAM_10_0_0_4").write_text(password)
+            r = run_sourced("deploy-edge-server.sh", "frigate_config_hash", stub_path, env)
+            assert r.returncode == 0, r.stderr
+            hashes.append(r.stdout.strip().splitlines()[-1])
+        assert len(set(hashes)) == 3
 
     def test_a_config_frigate_rejects_is_not_applied(self, stub_path, tmp_path):
         frigate = tmp_path / "app" / "frigate"
