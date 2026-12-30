@@ -432,10 +432,7 @@ show_summary() {
     fi
     if [[ "$INSTALL_MQTT" == "true" ]]; then
         echo "  - MQTT Broker:    mqtt://${ip_addr}:1883"
-        echo
-        echo "Credentials:"
-        echo "  - MQTT User:     ${MQTT_USER}"
-        echo "  - MQTT Password: ${MQTT_PASS}"
+        echo "    user ${MQTT_USER}; to see the password: sudo grep MQTT_PASS= ${SETTINGS_FILE}"
     fi
     echo
     echo "Configuration Files:"
@@ -467,8 +464,9 @@ show_summary() {
     fi
     echo
     echo "Next Steps:"
-    echo "  - Cameras: put camera logins in ${APP_DIR}/.cam (\"IP user:pass\" per line) and run"
-    echo "    sudo ./discover-cameras.sh, or edit ${APP_DIR}/frigate/config.yml"
+    if [[ "$(frigate_active_cameras "$APP_DIR/frigate/config.yml")" == "0" ]]; then
+        echo "  - Add your cameras: http://${ip_addr}:5000, Settings > Camera management > Add New Camera"
+    fi
     if [[ "$INSTALL_HOMEASSISTANT" == "true" ]]; then
         echo "  - Complete Home Assistant onboarding at http://${ip_addr}:8123"
     fi

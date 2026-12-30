@@ -976,6 +976,26 @@ class TestDiscoveryResult:
         )
         assert "WARNING: camera discovery did not add 10.0.0.4" in result.stdout
 
+    @pytest.mark.parametrize("enabled, hint", [("true", False), ("false", True)])
+    def test_the_summary_has_no_password_and_a_camera_hint_only_without_cameras(
+        self, stub_path, tmp_path, enabled, hint
+    ):
+        app = tmp_path / "app"
+        (app / "frigate").mkdir(parents=True)
+        (app / "frigate" / "config.yml").write_text(f"cameras:\n  yard:\n    enabled: {enabled}\n")
+        env = {
+            "EDGE_SERVER_DIR": str(app),
+            "INSTALL_MQTT": "true",
+            "MQTT_USER": "ha",
+            "MQTT_PASS": "not-on-screen",
+        }
+        result = run_sourced("deploy-edge-server.sh", "show_summary", stub_path, env)
+        assert result.returncode == 0, result.stderr
+        assert "not-on-screen" not in result.stdout + result.stderr
+        assert f"sudo grep MQTT_PASS= {app}/deploy.env" in result.stdout
+        assert ("Add New Camera" in result.stdout) is hint
+        assert ".cam " not in result.stdout
+
 
 class TestStorageMessage:
     def run(self, stub_path, tmp_path, **env):

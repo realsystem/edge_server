@@ -94,9 +94,8 @@ preflight_checks() {
             echo
             if [[ -z "$MQTT_PASS" ]]; then
                 MQTT_PASS=$(openssl rand -base64 16)
-                # Not logged: the deploy log is world-readable. Shown once in
-                # the summary at the end of the run instead.
-                warn "Generated random MQTT password (shown in the summary)"
+                # Never shown or logged; the summary says where it is kept
+                warn "Generated random MQTT password (kept in $SETTINGS_FILE, readable by root)"
             fi
         fi
     fi
