@@ -570,7 +570,7 @@ class TestFrigateOnlyDefault:
         ufw.chmod(0o755)
         self.run(stub_path, tmp_path, body="configure_firewall")
         log = (stub_path / "log").read_text()
-        assert "port 5000" in log
+        assert "port 8971" in log and "port 5000" not in log
         assert "port 1883" not in log and "port 8123" not in log
 
     def test_firewall_uses_the_detected_network(self, stub_path, tmp_path):
@@ -585,7 +585,7 @@ class TestFrigateOnlyDefault:
             INSTALL_HOMEASSISTANT="true",
         )
         log = (stub_path / "log").read_text()
-        for port in ("5000", "1883", "8123"):
+        for port in ("8971", "1883", "8123"):
             assert f"ufw allow from 10.0.0.0/24 to any port {port} proto tcp" in log
         assert "192.168" not in log
 
@@ -714,7 +714,7 @@ class TestFrigateOnlyDefault:
         ufw.chmod(0o755)
         self.run(stub_path, tmp_path, body="configure_firewall", LOCAL_SUBNET="172.16.4.0/22")
         log = (stub_path / "log").read_text()
-        assert "ufw allow from 172.16.4.0/22 to any port 5000" in log and "10.0.0.0" not in log
+        assert "ufw allow from 172.16.4.0/22 to any port 8971" in log and "10.0.0.0" not in log
 
     def test_firewall_with_optional_services(self, stub_path, tmp_path):
         ufw = stub_path / "ufw"
@@ -3789,7 +3789,7 @@ class TestOpenMediaVault:
         r = self.run(stub_path, omv, "configure_firewall")
         assert r.returncode == 0, r.stdout + r.stderr
         assert "ufw" not in self.log(stub_path)
-        assert "port 5000" in r.stdout and "OMV" in r.stdout  # says what is left to the user
+        assert "port 8971" in r.stdout and "OMV" in r.stdout  # says what is left to the user
 
     def test_ufw_is_still_set_up_on_plain_debian(self, stub_path, omv):
         r = self.run(stub_path, {**omv, "HOST_PLATFORM": "generic"}, "configure_firewall")

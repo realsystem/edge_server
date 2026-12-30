@@ -64,5 +64,5 @@ after=$(sha256sum "$CONFIG" | cut -d' ' -f1)
 if [[ "$before" != "$after" ]]; then
     echo "Restarting Frigate to load the new cameras..."
     (cd "$APP_DIR" && docker compose restart frigate)
-    echo "Done. Open Frigate at http://$(hostname -I | awk '{print $1}'):5000"
+    echo "Done. Open Frigate at https://$(hostname -I | awk '{print $1}'):8971"
 fi

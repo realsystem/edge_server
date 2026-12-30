@@ -3,6 +3,7 @@
 import json
 import shlex
 import socket
+import ssl
 import subprocess
 import time
 import urllib.error
@@ -84,15 +85,17 @@ class ServiceChecker:
         url: str,
         expected_codes: list | None = None,
         timeout: int = 10,
+        verify_tls: bool = True,
     ) -> ServiceHealth:
         """Check HTTP endpoint."""
+        context = None if verify_tls else ssl._create_unverified_context()
         if expected_codes is None:
             expected_codes = [200]
 
         try:
             req = urllib.request.Request(url, method="GET")
             start = time.monotonic()
-            with urllib.request.urlopen(req, timeout=timeout) as response:
+            with urllib.request.urlopen(req, timeout=timeout, context=context) as response:
                 elapsed = time.monotonic() - start
                 code = response.getcode()
                 if code in expected_codes:
@@ -326,12 +329,10 @@ class ServiceChecker:
         health.name = "homeassistant"
         return health
 
-    def check_frigate(self, host: str, port: int = 5000) -> ServiceHealth:
-        """Check Frigate API and extract version."""
-        url = f"http://{host}:{port}/api/version"
-        health = self.check_http_json(url, jq_path=".version")
+    def check_frigate(self, host: str, port: int = 8971) -> ServiceHealth:
+        """Check that Frigate's web UI answers. Its API is behind a login: 401 is an answer."""
+        url = f"https://{host}:{port}/api/version"
+        # Frigate's certificate is self-signed, and nothing secret is sent
+        health = self.check_http(url, expected_codes=[200, 401], verify_tls=False)
         health.name = "frigate"
-        if health.status == HealthStatus.HEALTHY and health.details:
-            version = health.details.get("extracted", "unknown")
-            health.message = f"v{version}"
         return health

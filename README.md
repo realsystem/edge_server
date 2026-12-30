@@ -285,7 +285,7 @@ things (the Docker stack, Tailscale, Frigate, the bot, the helper timers) and le
 
 | Left to OMV | What to do instead |
 |---|---|
-| Firewall: no UFW, and no rule in Docker's `DOCKER-USER` chain (that rule would also cut off your other containers) | Frigate's port 5000 has no login. If the NAS can be reached from outside your LAN, restrict it in OMV (Network > Firewall) |
+| Firewall: no UFW, and no rule in Docker's `DOCKER-USER` chain (that rule would also cut off your other containers) | Frigate's web UI (port 8971) asks for a login. If the NAS can be reached from outside your LAN, restrict it in OMV (Network > Firewall) |
 | Drive mounts and `/etc/fstab` (`EXTERNAL_DRIVE_UUID` is ignored) | The deploy asks for a folder on one of OMV's file systems (`/srv/dev-disk-by-uuid-.../frigate`), or set `EDGE_STORAGE_DIR` |
 | System time zone | Set it in OMV; the containers still use `TIMEZONE` |
 | Automatic updates (`unattended-upgrades` is not installed or configured) | OMV's Update Management |
@@ -618,7 +618,7 @@ sitting at the server.
   (`FRIGATE_IMAGE`, default in `deploy-edge-server.sh`). To upgrade, change the version
   and run the deploy script, which pulls the new image.
 - **Docker ports follow the firewall.** Docker publishes ports around UFW, so the
-  "local network only" UFW rule did not cover Frigate (5000, 8554, 8555). The
+  "local network only" UFW rule did not cover Frigate. The
   `edge-docker-firewall` unit adds the same rule to Docker's own `DOCKER-USER` chain:
   only `LOCAL_SUBNET` and Tailscale can reach published ports. Check with
   `sudo iptables -S EDGE-DOCKER-INPUT`.
@@ -888,9 +888,28 @@ With the job processor installed and a GPU worker attached, `/ask <question>` an
 
 | Service | URL |
 |---------|-----|
-| Frigate | `http://<ip>:5000` |
+| Frigate | `https://<ip>:8971` (login, see below) |
 | Home Assistant (if installed) | `http://<ip>:8123` |
 | MQTT (if installed) | `<ip>:1883` |
+
+### Frigate login
+
+Only port 8971 is reachable from the network: HTTPS with a login, and a certificate of Frigate's own
+that the browser warns about once. Port 5000 (and the RTSP restream, 8554) has no login and answers
+only on the server itself, for Home Assistant on the host's network, the bot and the health checks.
+A Home Assistant on this server uses `http://127.0.0.1:5000` (host network) or
+`http://frigate:5000`; one on another machine uses `https://<ip>:8971` with a Frigate user.
+
+Frigate makes the user `admin` at its first start and writes the password into its log once:
+`sudo docker logs frigate 2>&1 | grep 'Password:'`. If it is gone, or forgotten, set a new one
+through the port without a login, which SSH can reach:
+
+```bash
+ssh -L 5000:127.0.0.1:5000 <user>@<ip>    # leave it open, then open http://localhost:5000
+```
+
+and there *Settings > Users > Reset Password*. A `bootstrap.cfg` from before this needs
+`FRIGATE_PORT = 8971`.
 
 Get Tailscale auth key: [admin console](https://login.tailscale.com/admin/settings/keys)
 

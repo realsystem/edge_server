@@ -40,7 +40,7 @@ class ServiceConfig:
     verify_frigate: bool = True
     ha_port: int = 8123
     mqtt_port: int = 1883
-    frigate_port: int = 5000
+    frigate_port: int = 8971
 
 
 @dataclass

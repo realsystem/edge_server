@@ -15,7 +15,7 @@
 #
 # What it exposes: read-only views of the host's file systems (the container only reports
 # usage, it serves no files), via a published port. The Docker firewall rule (local network and
-# Tailscale only) therefore applies; the API has no login, as with Frigate's port 5000.
+# Tailscale only) therefore applies; the API has no login.
 # Not mounted: the Docker socket (that would be root on the host), pid: host, privileges.
 
 GLANCES_API_PORT=61208  # inside the container; GLANCES_PORT is the host side
