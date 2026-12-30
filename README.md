@@ -332,35 +332,17 @@ passwords replaced by `***`. When a camera listed in `.cam` did not get added th
 logs a `WARN` naming the addresses, repeats it at the top of the end-of-deploy summary
 and the bot's `/status` shows it under Frigate (`WARNING: camera discovery did not add ...`)
 and counts it as a problem, until a later deploy or `discover-cameras.sh` has added them.
+Passwords are written to `config.yml` exactly as typed (only `{` and `}` are doubled for
+Frigate's own `{FRIGATE_*}` substitution): Frigate URL-encodes them itself, so encoding a
+`#` as `%23` by hand makes the camera refuse the login, and repeated refused logins can lock
+the camera for a while.
 
-#### Camera passwords: only in `.cam`
-
-`/opt/edge-server/.cam` is the one place to edit a camera password. `config.yml` has a
-placeholder instead (`{FRIGATE_CAM_192_168_1_20}`, the camera's address), and Frigate reads
-the value from `/opt/edge-server/frigate-secrets/`: one root-only file per camera, made from
-`.cam`. Do not edit those files. Type passwords exactly as they are: Frigate URL-encodes them
-itself, so `#` written as `%23` makes the camera refuse the login, and repeated refused logins
-can lock the camera for a while.
-
-If the server has no `.cam`, or a camera has no line in it, `--sync` takes the login from
-`config.yml` and writes the line itself.
-
-To change a password:
-
-1. Change it in `/opt/edge-server/.cam`.
-2. Change it in the camera.
-3. Right away: `sudo ./discover-cameras.sh --sync`. It restarts Frigate when something changed.
-
-A server deployed before this has the passwords in `config.yml` too. Deploy the new version, then
-run `--sync` once **before** changing any password: it moves them out. A camera whose password in
-`config.yml` differs from `.cam` is named and left alone, because only one of them works; put that
-one in `.cam` and run it again. Then delete the `config.yml.bak.*` it names, which still has the
-old passwords. If a second `.cam` lies next to the scripts, delete it: a manual deploy copies it
-over `/opt/edge-server/.cam`.
-
-Going back to a version from before this needs the passwords in `config.yml` again (restore the
-backup): that version does not give Frigate the password files, and Frigate does not start with a
-placeholder it cannot fill.
+To **change a camera's password**: change it in the camera, then right away in Frigate, in both of the
+camera's streams: *Settings > Camera configuration > Streams (FFmpeg)*, replace `*:*` in the address
+(how the page shows the login) with `user:new-password`, save and restart Frigate. Or edit `/opt/edge-server/frigate/config.yml` and run
+`sudo docker restart frigate`. Letters and digits are the safest password: the web page does not
+double `{` and `}`. `config.yml` is where Frigate keeps the logins; `.cam` is only read to find new
+cameras, so it can be deleted once they are in Frigate.
 
 To look for cameras again later (e.g. after adding one):
 
@@ -369,7 +351,6 @@ sudo ./discover-cameras.sh --dry-run          # show what would be added
 sudo ./discover-cameras.sh                    # add them and restart Frigate
 sudo ./discover-cameras.sh --host 192.168.1.50   # camera on another subnet
 sudo ./discover-cameras.sh --verbose --dry-run   # trace every step (debugging)
-sudo ./discover-cameras.sh --sync             # only take changed passwords from .cam
 ```
 
 Cameras need ONVIF turned on (Reolink: *Settings > Network > Advanced > Server

@@ -88,8 +88,6 @@ cam = cd.Camera(
     ],
 )
 path.write_text(cd.insert_cameras(path.read_text(), [("reolink_20", cam)]))
-creds = cd.CredentialSet(by_host={cam.host: cam.credential})
-cd.write_secrets(path.parent.parent.parent / "secrets", creds, path.read_text())
 EOF
 configs+=("$WORK/discovered/frigate/config.yml")
 
@@ -115,7 +113,6 @@ for cfg in "${configs[@]}"; do
     cp "$cfg" "$WORK/check.yml"
     if out=$(docker run --rm \
         -v "$WORK/check.yml:/config/config.yml" \
-        -v "$WORK/secrets:/run/secrets:ro" \
         -e FRIGATE_MQTT_USER=mqtt -e FRIGATE_MQTT_PASSWORD=pw -e FRIGATE_RTSP_PASSWORD=x \
         --entrypoint python3 "$IMAGE" -u -m frigate --validate-config 2>&1); then
         echo "  ok    $name"
@@ -207,7 +204,6 @@ done
 # command Frigate would run.
 cp "$WORK/discovered/frigate/config.yml" "$WORK/check.yml"
 if out=$(docker run --rm -v "$WORK/check.yml:/config/config.yml" \
-    -v "$WORK/secrets:/run/secrets:ro" \
     --entrypoint python3 "$IMAGE" -c '
 import sys
 from urllib.parse import unquote_plus

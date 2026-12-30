@@ -142,9 +142,10 @@ create_app_stack() {
 
     # Remember the Frigate config as it was, so start_services can restart
     # Frigate if this run changes it (MQTT setting, discovered cameras).
-    FRIGATE_CONFIG_HASH_BEFORE=$(frigate_config_hash)
-    mkdir -p "$APP_DIR/frigate-secrets"
-    chmod 700 "$APP_DIR/frigate-secrets"
+    FRIGATE_CONFIG_HASH_BEFORE=""
+    if [[ -f "$APP_DIR/frigate/config.yml" ]]; then
+        FRIGATE_CONFIG_HASH_BEFORE=$(sha256sum "$APP_DIR/frigate/config.yml" | cut -d' ' -f1)
+    fi
 
     #---------------------------------------------------------------------------
     # Docker Compose
@@ -205,8 +206,6 @@ EOF
       # Whole directory, writable: Frigate saves settings from its UI to
       # config.yml and keeps its database (events, recording index) here.
       - ./frigate:/config
-      # Camera passwords, one file each, made from .cam (tools/camera_discovery.py)
-      - ./frigate-secrets:/run/secrets:ro
       - __STORAGE_MOUNT__/frigate:/media/frigate
       - type: tmpfs
         target: /tmp/cache
@@ -502,6 +501,7 @@ EOF
         if [[ "$INSTALL_MQTT" != "true" ]]; then
             disable_frigate_mqtt "$frigate_cfg"
         fi
+        restore_camera_passwords "$frigate_cfg"
         repair_frigate_config "$frigate_cfg"
         # Settings asked for now reach the file that holds the cameras, which is not replaced
         merge_frigate_settings "$frigate_cfg"

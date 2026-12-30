@@ -98,7 +98,7 @@ PROBE_TYPES = (
 # ---------------------------------------------------------------------------
 
 
-@dataclass(frozen=True)
+@dataclass
 class Credential:
     user: str
     password: str
@@ -757,29 +757,22 @@ def choose_streams(streams: list[Stream]) -> tuple[Stream, Stream]:
     return ordered[-1], ordered[0]
 
 
-FILE_PREFIX = "FRIGATE_CAM_"
-
-
-def secret_name(host: str) -> str:
-    """Name of the file and of the ``{...}`` placeholder with this camera's password."""
-    return FILE_PREFIX + re.sub(r"[^A-Za-z0-9]", "_", host)
-
-
 def with_credentials(uri: str, cred: Credential | None, mask: bool = False) -> str:
-    """Put the login into an RTSP URL, with a placeholder instead of the password.
+    """Put the login into an RTSP URL the way Frigate expects it.
 
-    Frigate replaces ``{FRIGATE_CAM_<ip>}`` with the content of the file of that name in
-    /run/secrets (see ``write_secrets``) and URL-encodes the password itself, so the file
-    holds it exactly as typed. Braces in the user name are doubled, Frigate's escape.
+    The password is written as-is: Frigate URL-encodes it itself before
+    handing the URL to ffmpeg, so encoding it here as well would turn
+    ``#`` into ``%2523`` and the camera would reject the login.
+    Braces are doubled because Frigate runs input paths through
+    ``str.format`` to substitute ``{FRIGATE_*}`` variables.
     """
     if cred is None:
         return uri
     parts = urllib.parse.urlsplit(uri)
     host = parts.hostname or ""
     hostport = host if parts.port is None else f"{host}:{parts.port}"
-    user = cred.user.replace("{", "{{").replace("}", "}}")
-    shown = "***" if mask else f"{{{secret_name(host)}}}"
-    userinfo = f"{user}:{shown}"
+    password = "***" if mask else cred.password
+    userinfo = f"{cred.user}:{password}".replace("{", "{{").replace("}", "}}")
     # Build the string directly: urlunsplit would mangle '#', '?' or '/' in
     # the password by treating them as URL delimiters.
     rest = urllib.parse.urlunsplit(parts._replace(netloc=hostport))
@@ -916,211 +909,6 @@ def write_config(path: Path, text: str) -> Path:
 
 
 # ---------------------------------------------------------------------------
-# Passwords: .cam is the only place to edit them. config.yml has placeholders, and Frigate
-# reads the values from files made here from .cam.
-# ---------------------------------------------------------------------------
-
-
-def _config_logins(line: str) -> tuple[int, int, str] | None:
-    """(start, end, host) of the ``user:password`` part of the one rtsp:// address in a line."""
-    if line.count("rtsp://") != 1:
-        return None
-    start = line.index("rtsp://") + len("rtsp://")
-    match = _HOST_AFTER_LOGIN.match(line[start:])
-    return (start, start + match.start(1) - 1, match.group(1)) if match else None
-
-
-def _written_forms(value: str) -> set[str]:
-    """How a value can be written in config.yml: braces doubled or not, YAML-quoted or not."""
-    plain = {value, value.replace("{", "{{").replace("}", "}}")}
-    quoted = {json.dumps(v)[1:-1] for v in plain} | {v.replace("'", "''") for v in plain}
-    return plain | quoted
-
-
-def _written_login(line: str, start: int, end: int) -> str:
-    """The login as Frigate reads it: YAML quoting undone, then doubled braces made single."""
-    text = line[start:end]
-    quote = line[: start - len("rtsp://")][-1:]
-    if quote == '"':
-        try:
-            text = json.loads(f'"{text}"')
-        except ValueError:  # an escape only YAML knows: no login, reported as such
-            return ""
-    elif quote == "'":
-        text = text.replace("''", "'")
-    return text.replace("{{", "{").replace("}}", "}")
-
-
-CAM_HEADER = (
-    "# Camera logins, one per line: IP user:password\n"
-    "# The only place to edit them. Afterwards: sudo ./discover-cameras.sh --sync\n"
-)
-
-
-def adopt_logins(config_text: str, creds: CredentialSet) -> tuple[dict[str, Credential], list[str]]:
-    """Logins that only the config has, for a server that never had a line for these cameras.
-
-    Returns them by address, and what could not be taken over, in words.
-    """
-    found_logins: dict[str, set[Credential]] = {}
-    notes: list[str] = []
-    for line in config_text.splitlines():
-        found = None if line.lstrip().startswith("#") else _config_logins(line)
-        if found is None:
-            continue
-        start, end, host = found
-        if host in creds.by_host or host == "camera-ip":  # the template's example camera
-            continue
-        user, sep, password = _written_login(line, start, end).partition(":")
-        if password.startswith("{FRIGATE_"):
-            continue  # no password in the config; write_secrets reports ours when it has no value
-        login = Credential(user, password)
-        if login in creds.for_host(host)[0]:
-            continue
-        reason = ""
-        try:
-            ipaddress.ip_address(host)
-        except ValueError:
-            reason = "not an IP address"
-        if not sep or not user or not password or password != password.strip():
-            reason = "a login that a line in the credentials file cannot hold"
-        if reason:
-            notes.append(f"{host}: {reason}, left as it is")
-        else:
-            found_logins.setdefault(host, set()).add(login)
-    adopted = {}
-    for host, logins in found_logins.items():
-        if len(logins) == 1:
-            adopted[host] = logins.pop()
-        else:
-            notes.append(f"{host}: different logins in the config, left as it is")
-    return adopted, sorted(set(notes))
-
-
-def add_to_credentials_file(path: Path, logins: dict[str, Credential]) -> None:
-    """Add camera lines, creating the file; readable by its owner only from the start."""
-    text = path.read_text() if path.exists() else CAM_HEADER
-    if text and not text.endswith("\n"):
-        text += "\n"
-    text += "".join(f"{h} {c.user}:{c.password}\n" for h, c in logins.items())
-    tmp = path.with_name(f"{path.name}.tmp")
-    tmp.unlink(missing_ok=True)
-    fd = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
-    with os.fdopen(fd, "w") as f:
-        f.write(text)
-    if path.exists() and os.geteuid() == 0:
-        os.chown(tmp, path.stat().st_uid, path.stat().st_gid)
-    os.replace(tmp, path)
-
-
-def use_placeholders(config_text: str, creds: CredentialSet) -> tuple[str, set[str], set[str]]:
-    """Replace the camera passwords in the config by placeholders.
-
-    Returns the new text, the hosts changed and the hosts left alone because the config has
-    another login than the credentials file: only one of the two works, and guessing could
-    stop a camera that records.
-    """
-    lines = config_text.splitlines(keepends=True)
-    changed: set[str] = set()
-    different: set[str] = set()
-    for i, line in enumerate(lines):
-        found = _config_logins(line)
-        if found is None:
-            continue
-        start, end, host = found
-        user, _, written = line[start:end].partition(":")
-        placeholder = f"{{{secret_name(host)}}}"
-        logins, _ = creds.for_host(host)
-        if not logins or written == placeholder:
-            continue
-        ours = written.startswith("{" + FILE_PREFIX)  # the camera got another address
-        same = user in _written_forms(logins[0].user) and (
-            written in _written_forms(logins[0].password)
-        )
-        if not (ours or same):
-            if not line.lstrip().startswith("#"):
-                different.add(host)
-            continue
-        lines[i] = f"{line[:start]}{user}:{placeholder}{line[end:]}"
-        changed.add(host)
-    return "".join(lines), changed, different
-
-
-def write_secrets(directory: Path, creds: CredentialSet, config_text: str) -> tuple[bool, set[str]]:
-    """Write one file per camera password, readable by root only.
-
-    Returns whether a file changed, and the hosts whose placeholder has no password. An old
-    file is kept for those: Frigate does not start when a placeholder has no value.
-    """
-    in_config = {
-        found[2]
-        for line in config_text.splitlines()
-        if not line.lstrip().startswith("#")
-        and (found := _config_logins(line))
-        and f"{{{secret_name(found[2])}}}" in line
-    }
-    directory.mkdir(mode=0o700, parents=True, exist_ok=True)
-    changed = False
-    missing: set[str] = set()
-    keep: set[str] = set()
-    for host in sorted(in_config | set(creds.by_host)):
-        target = directory / secret_name(host)
-        keep.add(target.name)
-        logins, _ = creds.for_host(host)
-        if not logins:
-            missing.add(host)
-            continue
-        value = logins[0].password.encode()
-        if target.is_file() and target.read_bytes() == value:
-            continue
-        tmp = directory / f".{target.name}.tmp"
-        tmp.unlink(missing_ok=True)
-        fd = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
-        with os.fdopen(fd, "wb") as f:
-            f.write(value)
-        os.replace(tmp, target)
-        changed = True
-    for old in directory.glob(f"{FILE_PREFIX}*"):
-        if old.name not in keep:  # a camera that is in neither file any more
-            old.unlink()
-    return changed, missing
-
-
-def sync_passwords(
-    config_path: Path, cred_path: Path, creds: CredentialSet, directory: Path
-) -> int:
-    """``--sync``: take the passwords from the credentials file, without asking any camera.
-
-    A login that only the config has goes into the credentials file first, so nothing is lost
-    when it is replaced by a placeholder.
-    """
-    text = config_path.read_text()
-    adopted, notes = adopt_logins(text, creds)
-    if adopted:
-        add_to_credentials_file(cred_path, adopted)
-        creds.by_host.update(adopted)
-        print(f"Added to {cred_path}: {', '.join(sorted(adopted))}")
-    for note in notes:
-        print(f"WARNING: {note}", file=sys.stderr)
-    new_text, changed, different = use_placeholders(text, creds)
-    files_changed, missing = write_secrets(directory, creds, new_text)
-    if new_text != text:
-        backup = write_config(config_path, new_text)
-        print(f"Moved out of {config_path.name}: {', '.join(sorted(changed))}")
-        print(f"The backup {backup.name} still has the old passwords: delete it when all works.")
-    for host in sorted(different):
-        print(
-            f"WARNING: {host}: {config_path.name} has another login than the credentials file. "
-            "Left as it is. Put the login that works in the credentials file, then run this again.",
-            file=sys.stderr,
-        )
-    for host in sorted(missing):
-        print(f"WARNING: {host}: no login in the credentials file", file=sys.stderr)
-    print("Passwords updated." if files_changed or changed else "Passwords already up to date.")
-    return 1 if different or missing or notes else 0
-
-
-# ---------------------------------------------------------------------------
 # CLI
 # ---------------------------------------------------------------------------
 
@@ -1140,15 +928,6 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--credentials", help="file with user:pass lines (default: .cam)")
     parser.add_argument("--config", default=DEFAULT_CONFIG, help="Frigate config file")
     parser.add_argument("--apply", action="store_true", help="write new cameras to the config")
-    parser.add_argument(
-        "--sync",
-        action="store_true",
-        help="only bring the passwords from the credentials file to Frigate; no camera is asked",
-    )
-    parser.add_argument(
-        "--secrets-dir",
-        help="where Frigate's password files go (default: frigate-secrets next to the config's folder)",
-    )
     parser.add_argument(
         "--host",
         action="append",
@@ -1181,22 +960,14 @@ def main(argv: list[str] | None = None) -> int:
     setup_logging(args.verbose)
     log.debug("python %s, args: %s", sys.version.split()[0], " ".join(argv or sys.argv[1:]))
 
-    # --sync makes the file when there is none, so it must not fall back to another one
-    cred_path = (
-        Path(args.credentials)
-        if args.sync and args.credentials
-        else find_credentials_file(args.credentials)
-    )
+    cred_path = find_credentials_file(args.credentials)
     if cred_path is None:
         print(
             "No credentials file found. Create .cam with one user:pass per line.", file=sys.stderr
         )
         return 2
     try:
-        if args.sync and not cred_path.exists():
-            credentials = CredentialSet()
-        else:
-            credentials = load_credentials(cred_path)
+        credentials = load_credentials(cred_path)
     except (OSError, ValueError) as e:
         print(f"Credentials: {e}", file=sys.stderr)
         return 2
@@ -1223,23 +994,9 @@ def main(argv: list[str] | None = None) -> int:
             "used. Give each camera its own 'IP user:password' line, or pass --try-all-logins.",
             file=sys.stderr,
         )
-    warning = credentials_file_warning(cred_path) if cred_path.exists() else None
+    warning = credentials_file_warning(cred_path)
     if warning:
         print(f"WARNING: {warning}", file=sys.stderr)
-
-    config_path = Path(args.config)
-    secrets_dir = Path(args.secrets_dir or config_path.absolute().parent.parent / "frigate-secrets")
-    if args.sync:
-        try:
-            return sync_passwords(config_path, cred_path, credentials, secrets_dir)
-        except Exception as e:  # noqa: BLE001 - report any failure
-            print(f"Could not update the passwords: {e}", file=sys.stderr)
-            return 2
-    if args.apply and config_path.is_file():
-        # Also when no camera is new: a password may have changed, or this is a new server.
-        _, no_login = write_secrets(secrets_dir, credentials, config_path.read_text())
-        for h in sorted(no_login):
-            print(f"  {h}: in the Frigate config, but no login in {cred_path.name}")
 
     if args.host:
         xaddrs = []
@@ -1299,17 +1056,12 @@ def main(argv: list[str] | None = None) -> int:
     for hint in failure_hints(cams):
         print(hint)
 
+    config_path = Path(args.config)
     if not config_path.is_file():
         print(f"\nFrigate config not found: {config_path}", file=sys.stderr)
         return 2 if args.apply else 0
     config_text = config_path.read_text()
     additions = plan_additions(cams, config_text)
-    # With --try-all-logins a camera can answer to a later fallback login. The password files are
-    # made from the credentials file, which would give it the first one.
-    for name, cam in list(additions):
-        if cam.credential and cam.credential not in credentials.for_host(cam.host)[0]:
-            additions.remove((name, cam))
-            print(f"  {cam.host}: needs its own 'IP user:password' line in {cred_path.name}")
     already = [c for c in cams if c.ok and c.host in configured_hosts(config_text)]
     for c in already:
         print(f"  {c.host}: already in {config_path}")
@@ -1327,7 +1079,6 @@ def main(argv: list[str] | None = None) -> int:
         return 0
     try:
         new_text = insert_cameras(config_text, additions)
-        write_secrets(secrets_dir, credentials, new_text)
         backup = write_config(config_path, new_text)
     except Exception as e:  # noqa: BLE001 - report any failure, config untouched
         print(f"Could not update {config_path}: {e}", file=sys.stderr)
