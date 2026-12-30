@@ -7,6 +7,7 @@
 #   sudo ./discover-cameras.sh --dry-run       # only show what would be added
 #   sudo ./discover-cameras.sh --host 192.168.1.50 [--host ...]
 #   sudo ./discover-cameras.sh --verbose       # trace every step (debugging)
+#   sudo ./discover-cameras.sh --sync          # a password in .cam changed: tell Frigate
 #
 # Camera logins are read from .cam, one per line: "IP user:pass" for one camera,
 # plain "user:pass" as the fallback (first line only). Each camera is tried once.
@@ -26,12 +27,14 @@ if [[ $EUID -ne 0 ]]; then
 fi
 
 apply=(--apply)
+sync=false
 args=()
 for arg in "$@"; do
     case "$arg" in
         --dry-run) apply=() ;;
+        --sync) sync=true ;;
         -h|--help)
-            sed -n '3,14p' "$0" | sed 's/^# \{0,1\}//'
+            sed -n '3,15p' "$0" | sed 's/^# \{0,1\}//'
             exit 0
             ;;
         *) args+=("$arg") ;;
@@ -56,13 +59,33 @@ if [[ ! -f "$CONFIG" ]]; then
     exit 1
 fi
 
-before=$(sha256sum "$CONFIG" | cut -d' ' -f1)
+if [[ "$sync" == "true" ]]; then
+    ((${#apply[@]} > 0)) || { echo "--sync and --dry-run do not go together" >&2; exit 1; }
+    apply=(--sync)
+    # Two different files: which one is right is not ours to guess
+    if [[ -f "$APP_DIR/.cam" ]] && ! cmp -s "$cred_file" "$APP_DIR/.cam"; then
+        echo "$cred_file and $APP_DIR/.cam differ. Keep the right one as $APP_DIR/.cam and delete the other." >&2
+        exit 1
+    fi
+fi
+# config.yml gets placeholders that only work when the container sees the password files
+if ((${#apply[@]} > 0)) && ! grep -q 'frigate-secrets:/run/secrets' "$APP_DIR/docker-compose.yml" 2> /dev/null; then
+    echo "This server was deployed by an older version: run deploy-edge-server.sh first" >&2
+    exit 1
+fi
+
+# What Frigate reads at start-up: its config and the camera passwords
+state() { { cat "$CONFIG" "$APP_DIR"/frigate-secrets/FRIGATE_* 2> /dev/null || true; } | sha256sum; }
+
+before=$(state)
+rc=0
 python3 "$SCRIPT_DIR/tools/camera_discovery.py" \
-    --credentials "$cred_file" --config "$CONFIG" "${apply[@]}" "${args[@]}"
-after=$(sha256sum "$CONFIG" | cut -d' ' -f1)
+    --credentials "$cred_file" --config "$CONFIG" "${apply[@]}" "${args[@]}" || rc=$?
+after=$(state)
 
 if [[ "$before" != "$after" ]]; then
-    echo "Restarting Frigate to load the new cameras..."
+    echo "Restarting Frigate..."
     (cd "$APP_DIR" && docker compose restart frigate)
     echo "Done. Open Frigate at http://$(hostname -I | awk '{print $1}'):5000"
 fi
+exit "$rc"
