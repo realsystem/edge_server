@@ -98,7 +98,7 @@ PROBE_TYPES = (
 # ---------------------------------------------------------------------------
 
 
-@dataclass
+@dataclass(frozen=True)
 class Credential:
     user: str
     password: str
@@ -937,6 +937,82 @@ def _written_forms(value: str) -> set[str]:
     return plain | quoted
 
 
+def _written_login(line: str, start: int, end: int) -> str:
+    """The login as Frigate reads it: YAML quoting undone, then doubled braces made single."""
+    text = line[start:end]
+    quote = line[: start - len("rtsp://")][-1:]
+    if quote == '"':
+        try:
+            text = json.loads(f'"{text}"')
+        except ValueError:  # an escape only YAML knows: no login, reported as such
+            return ""
+    elif quote == "'":
+        text = text.replace("''", "'")
+    return text.replace("{{", "{").replace("}}", "}")
+
+
+CAM_HEADER = (
+    "# Camera logins, one per line: IP user:password\n"
+    "# The only place to edit them. Afterwards: sudo ./discover-cameras.sh --sync\n"
+)
+
+
+def adopt_logins(config_text: str, creds: CredentialSet) -> tuple[dict[str, Credential], list[str]]:
+    """Logins that only the config has, for a server that never had a line for these cameras.
+
+    Returns them by address, and what could not be taken over, in words.
+    """
+    found_logins: dict[str, set[Credential]] = {}
+    notes: list[str] = []
+    for line in config_text.splitlines():
+        found = None if line.lstrip().startswith("#") else _config_logins(line)
+        if found is None:
+            continue
+        start, end, host = found
+        if host in creds.by_host or host == "camera-ip":  # the template's example camera
+            continue
+        user, sep, password = _written_login(line, start, end).partition(":")
+        if password.startswith("{FRIGATE_"):
+            continue  # no password in the config; write_secrets reports ours when it has no value
+        login = Credential(user, password)
+        if login in creds.for_host(host)[0]:
+            continue
+        reason = ""
+        try:
+            ipaddress.ip_address(host)
+        except ValueError:
+            reason = "not an IP address"
+        if not sep or not user or not password or password != password.strip():
+            reason = "a login that a line in the credentials file cannot hold"
+        if reason:
+            notes.append(f"{host}: {reason}, left as it is")
+        else:
+            found_logins.setdefault(host, set()).add(login)
+    adopted = {}
+    for host, logins in found_logins.items():
+        if len(logins) == 1:
+            adopted[host] = logins.pop()
+        else:
+            notes.append(f"{host}: different logins in the config, left as it is")
+    return adopted, sorted(set(notes))
+
+
+def add_to_credentials_file(path: Path, logins: dict[str, Credential]) -> None:
+    """Add camera lines, creating the file; readable by its owner only from the start."""
+    text = path.read_text() if path.exists() else CAM_HEADER
+    if text and not text.endswith("\n"):
+        text += "\n"
+    text += "".join(f"{h} {c.user}:{c.password}\n" for h, c in logins.items())
+    tmp = path.with_name(f"{path.name}.tmp")
+    tmp.unlink(missing_ok=True)
+    fd = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
+    with os.fdopen(fd, "w") as f:
+        f.write(text)
+    if path.exists() and os.geteuid() == 0:
+        os.chown(tmp, path.stat().st_uid, path.stat().st_gid)
+    os.replace(tmp, path)
+
+
 def use_placeholders(config_text: str, creds: CredentialSet) -> tuple[str, set[str], set[str]]:
     """Replace the camera passwords in the config by placeholders.
 
@@ -1010,9 +1086,22 @@ def write_secrets(directory: Path, creds: CredentialSet, config_text: str) -> tu
     return changed, missing
 
 
-def sync_passwords(config_path: Path, creds: CredentialSet, directory: Path) -> int:
-    """``--sync``: take the passwords from the credentials file, without asking any camera."""
+def sync_passwords(
+    config_path: Path, cred_path: Path, creds: CredentialSet, directory: Path
+) -> int:
+    """``--sync``: take the passwords from the credentials file, without asking any camera.
+
+    A login that only the config has goes into the credentials file first, so nothing is lost
+    when it is replaced by a placeholder.
+    """
     text = config_path.read_text()
+    adopted, notes = adopt_logins(text, creds)
+    if adopted:
+        add_to_credentials_file(cred_path, adopted)
+        creds.by_host.update(adopted)
+        print(f"Added to {cred_path}: {', '.join(sorted(adopted))}")
+    for note in notes:
+        print(f"WARNING: {note}", file=sys.stderr)
     new_text, changed, different = use_placeholders(text, creds)
     files_changed, missing = write_secrets(directory, creds, new_text)
     if new_text != text:
@@ -1028,7 +1117,7 @@ def sync_passwords(config_path: Path, creds: CredentialSet, directory: Path) -> 
     for host in sorted(missing):
         print(f"WARNING: {host}: no login in the credentials file", file=sys.stderr)
     print("Passwords updated." if files_changed or changed else "Passwords already up to date.")
-    return 1 if different or missing else 0
+    return 1 if different or missing or notes else 0
 
 
 # ---------------------------------------------------------------------------
@@ -1092,14 +1181,22 @@ def main(argv: list[str] | None = None) -> int:
     setup_logging(args.verbose)
     log.debug("python %s, args: %s", sys.version.split()[0], " ".join(argv or sys.argv[1:]))
 
-    cred_path = find_credentials_file(args.credentials)
+    # --sync makes the file when there is none, so it must not fall back to another one
+    cred_path = (
+        Path(args.credentials)
+        if args.sync and args.credentials
+        else find_credentials_file(args.credentials)
+    )
     if cred_path is None:
         print(
             "No credentials file found. Create .cam with one user:pass per line.", file=sys.stderr
         )
         return 2
     try:
-        credentials = load_credentials(cred_path)
+        if args.sync and not cred_path.exists():
+            credentials = CredentialSet()
+        else:
+            credentials = load_credentials(cred_path)
     except (OSError, ValueError) as e:
         print(f"Credentials: {e}", file=sys.stderr)
         return 2
@@ -1126,7 +1223,7 @@ def main(argv: list[str] | None = None) -> int:
             "used. Give each camera its own 'IP user:password' line, or pass --try-all-logins.",
             file=sys.stderr,
         )
-    warning = credentials_file_warning(cred_path)
+    warning = credentials_file_warning(cred_path) if cred_path.exists() else None
     if warning:
         print(f"WARNING: {warning}", file=sys.stderr)
 
@@ -1134,7 +1231,7 @@ def main(argv: list[str] | None = None) -> int:
     secrets_dir = Path(args.secrets_dir or config_path.absolute().parent.parent / "frigate-secrets")
     if args.sync:
         try:
-            return sync_passwords(config_path, credentials, secrets_dir)
+            return sync_passwords(config_path, cred_path, credentials, secrets_dir)
         except Exception as e:  # noqa: BLE001 - report any failure
             print(f"Could not update the passwords: {e}", file=sys.stderr)
             return 2

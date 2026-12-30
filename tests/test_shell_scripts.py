@@ -1061,6 +1061,14 @@ class TestDiscoverCamerasWrapper:
         (app / ".cam").write_text("a:other\n")
         result = run_bash(f"{self.WRAPPER} --sync", env=env)
         assert result.returncode == 1 and "differ" in result.stderr
+        # 4b) no .cam at all: --sync makes the one in the app folder, never one in the checkout
+        (app / ".cam").unlink()
+        if not (REPO / ".cam").exists():
+            (stub_path / "log").write_text("")
+            result = run_bash(f"{self.WRAPPER} --sync", env={**env, "CAM_CREDENTIALS_FILE": ""})
+            assert result.returncode == 0, result.stderr
+            assert f"--credentials {app}/.cam" in (stub_path / "log").read_text()
+        (app / ".cam").write_text("a:other\n")
         # 5) a stack from before the password files: refuse, change nothing
         (app / ".cam").unlink()
         compose.write_text("services: {}\n")

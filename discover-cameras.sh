@@ -48,9 +48,12 @@ for candidate in "${CAM_CREDENTIALS_FILE:-}" "$SCRIPT_DIR/.cam" "$APP_DIR/.cam";
         break
     fi
 done
-if [[ -z "$cred_file" ]]; then
-    echo "No .cam file found. Create $SCRIPT_DIR/.cam with one user:pass per line" >&2
-    echo "(and chmod 600 it), then run this again." >&2
+if [[ -z "$cred_file" && "$sync" == "true" ]]; then
+    cred_file="$APP_DIR/.cam" # made from the logins in the Frigate config
+elif [[ -z "$cred_file" ]]; then
+    echo "No .cam file found. Create $APP_DIR/.cam with one 'IP user:password' per line" >&2
+    echo "(and chmod 600 it), then run this again. If the cameras are already in Frigate:" >&2
+    echo "sudo $0 --sync makes it from their logins." >&2
     exit 1
 fi
 

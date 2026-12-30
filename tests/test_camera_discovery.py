@@ -653,6 +653,48 @@ class TestSync:
         err = capsys.readouterr().err
         assert "10.0.0.4" in err and "STALE" not in err
 
+    def test_makes_the_credentials_file_from_the_config(self, site, tmp_path, capsys):
+        # a server whose cameras were typed into config.yml and that never had a .cam
+        cfg, secrets, _ = site
+        cfg.write_text(
+            self.CONFIG.replace("admin:two@", "admin:t#w{{o}}@x@")
+            + "  placeholder_camera:\n    enabled: false\n    ffmpeg:\n      inputs:\n"
+            "        - path: rtsp://user:password@camera-ip:554/stream\n          roles: [detect]\n"
+            "  # path: rtsp://admin:old@10.0.0.9:554/main\n"
+        )
+        cam = tmp_path / ".cam"
+        args = ["--credentials", str(cam), "--config", str(cfg), "--sync"]
+        assert cd.main(args) == 0
+        assert stat.S_IMODE(cam.stat().st_mode) == 0o600
+        logins = [ln for ln in cam.read_text().splitlines() if not ln.startswith("#")]
+        assert logins == ["10.0.0.4 admin:one", "10.0.0.5 admin:t#w{o}@x"]
+        assert cfg.read_text().count("{FRIGATE_CAM_") == 3
+        assert "rtsp://user:password@camera-ip:554/stream" in cfg.read_text()
+        assert (secrets / "FRIGATE_CAM_10_0_0_5").read_text() == "t#w{o}@x"
+        out = capsys.readouterr()
+        assert "t#w" not in out.out + out.err
+        # the second run has nothing left to do
+        made = cam.read_text()
+        assert cd.main(args) == 0 and cam.read_text() == made
+        assert "already up to date" in capsys.readouterr().out
+
+    def test_adds_only_the_cameras_that_have_no_line(self, site, tmp_path):
+        cfg, _, sync = site
+        assert sync("# mine\n10.0.0.4 admin:one") == 0
+        assert (tmp_path / ".cam").read_text() == (
+            "# mine\n10.0.0.4 admin:one\n10.0.0.5 admin:two\n"
+        )
+        assert cfg.read_text().count("{FRIGATE_CAM_") == 3
+
+    def test_two_logins_for_one_camera_are_left_alone(self, site, tmp_path, capsys):
+        cfg, _, _ = site
+        cfg.write_text(self.CONFIG.replace("admin:one@10.0.0.4:554/sub", "admin:x1@10.0.0.4/sub"))
+        cam = tmp_path / ".cam"
+        assert cd.main(["--credentials", str(cam), "--config", str(cfg), "--sync"]) == 1
+        assert "10.0.0.4" not in cam.read_text() and "10.0.0.5 admin:two" in cam.read_text()
+        assert "admin:one@" in cfg.read_text() and "admin:x1@" in cfg.read_text()
+        assert "10.0.0.4: different logins" in capsys.readouterr().err
+
     def test_a_missing_login_keeps_the_old_file(self, site, capsys):
         # Frigate does not start when a placeholder has no value
         cfg, secrets, sync = site
