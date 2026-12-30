@@ -162,7 +162,7 @@ check "five cameras give video" wait_for 5
 
 say "discover-cameras.sh --sync, no .cam"
 rc=0; out=$(edge "sudo ./discover-cameras.sh --sync" 2>&1) || rc=$?
-echo "$out" | sed 's/^/        /'
+printf '%s\n' "        ${out//$'\n'/$'\n'        }"
 check "exit code 0" test "$rc" = 0
 check "no password in the output" clean <<< "$out"
 check ".cam is root-only" test "$(on stat -c '%a %U' /opt/edge-server/.cam)" = "600 root"
