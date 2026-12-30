@@ -342,6 +342,9 @@ the value from `/opt/edge-server/frigate-secrets/`: one root-only file per camer
 itself, so `#` written as `%23` makes the camera refuse the login, and repeated refused logins
 can lock the camera for a while.
 
+If the server has no `.cam`, or a camera has no line in it, `--sync` takes the login from
+`config.yml` and writes the line itself.
+
 To change a password:
 
 1. Change it in `/opt/edge-server/.cam`.
