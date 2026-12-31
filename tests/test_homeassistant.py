@@ -217,6 +217,19 @@ class TestContainer:
         r = sh(box, f'unset FIREWALL_ALLOW; source {saved}; echo "got=$FIREWALL_ALLOW"')
         assert f"got={allow}\n" in r.stdout
 
+    def test_extra_firewall_rules_stay_on_every_kind_of_run(self, box):
+        (box / "app").mkdir()
+        allow = "192.0.2.7:8443 192.0.2.8:8443"
+        assert sh(box, "save_settings", FIREWALL_ALLOW=allow, MQTT_USER="old").returncode == 0
+        # sh() loads the script without arguments, like a plain manual run
+        show = 'echo "got=$FIREWALL_ALLOW user=$MQTT_USER"'
+        plain = sh(box, show).stdout
+        assert f"got={allow} user=" in plain and "user=old" not in plain  # the only one kept
+        assert "got=192.0.2.9:1 " in sh(box, show, FIREWALL_ALLOW="192.0.2.9:1").stdout
+        assert "got= user" in sh(box, show, FIREWALL_ALLOW="").stdout
+        assert sh(box, "save_settings").returncode == 0  # and it is saved again
+        assert f"got={allow} " in sh(box, show).stdout
+
     def test_network_boot_interface_with_more_networks_and_pipefail(self, box):
         # As in the deploy script: leaving the pipe early would stop it with the firewall off
         net = "echo 192.0.2.0/24 dev en7 proto kernel scope link src 192.0.2.5"
