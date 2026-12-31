@@ -7,7 +7,7 @@ name: Test
 
 on:
   push:
-    branches: [main]
+    branches: [main, "feat/**"]
   pull_request:
     branches: [main]
   workflow_dispatch:
@@ -371,3 +371,64 @@ jobs:
       - name: Cleanup
         if: always()
         run: docker compose -f tests/docker-compose.lite.yml down -v || true
+
+  # --------------------------------------------------------------------------
+  # Ansible collection (ansible/collection)
+  # --------------------------------------------------------------------------
+  ansible-lint:
+    name: Ansible collection lint
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
+
+      - name: Set up Python
+        uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0  # v7.1.0
+        with:
+          python-version: "3.12"
+
+      - name: Install tools
+        run: pip install 'ansible-core>=2.19,<2.20' ansible-lint yamllint
+
+      - name: Lint
+        run: |
+          yamllint -c ansible/.yamllint ansible
+          cd ansible/collection && ansible-lint
+
+      - name: Syntax check and build
+        run: |
+          ansible-galaxy collection build ansible/collection --output-path /tmp/build
+          ansible-galaxy collection install /tmp/build/realsystem-edge_server-*.tar.gz -p /tmp/collections
+          export ANSIBLE_COLLECTIONS_PATH=/tmp/collections
+          ansible-playbook -i ansible/examples/inventory.yml --syntax-check ansible/examples/site.yml ansible/examples/verify.yml
+          ansible-doc -t role realsystem.edge_server.{host,frigate,homeassistant,mqtt,telegram_bot} > /dev/null
+
+  # The runner itself becomes the edge server: real UFW, systemd, Docker and Frigate. Installs, runs again
+  # (nothing may change), takes a firewall rule out, and checks from the outside of the containers.
+  ansible-converge:
+    name: Ansible collection on a real machine
+    runs-on: ubuntu-latest
+    timeout-minutes: 40
+    needs: [ansible-lint]
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
+        with:
+          fetch-depth: 0
+
+      - name: Set up Python
+        uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0  # v7.1.0
+        with:
+          python-version: "3.12"
+
+      - name: Install Ansible
+        run: pip install 'ansible-core>=2.19,<2.20'
+
+      - name: Install, repeat, change, verify
+        run: ./ansible/tests/converge.sh
+
+      - name: Show the deploy log
+        if: failure()
+        run: |
+          sudo tail -n 100 /var/log/edge-server-deploy.log || true
+          sudo docker ps -a || true
+          sudo ufw status || true

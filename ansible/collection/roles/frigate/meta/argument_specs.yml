@@ -1,0 +1,70 @@
+---
+argument_specs:
+  main:
+    short_description: Frigate NVR on an edge_server host
+    description:
+      - >-
+          Checks the settings and hands them to realsystem.edge_server.host, which must come after this role.
+    options: &options
+      edge_server_frigate_image:
+        type: str
+        default: ""
+        description: Image. Empty is the one this version of edge_server pins.
+      edge_server_frigate_hwaccel:
+        type: str
+        default: auto
+        choices: [auto, "true", "false"]
+        description: Video decoding on the Intel GPU.
+      edge_server_frigate_detector:
+        type: str
+        default: auto
+        choices: [auto, cpu, openvino-gpu, openvino-cpu]
+        description: Object detector.
+      edge_server_frigate_objects:
+        type: str
+        default: people
+        description: What to detect. people, common, all, or labels separated by commas.
+      edge_server_frigate_record_mode:
+        type: str
+        default: motion
+        choices: [motion, continuous]
+        description: Keep footage with motion, or everything.
+      edge_server_frigate_record_days:
+        type: int
+        default: 14
+        description: Days to keep that footage.
+      edge_server_frigate_alert_days:
+        type: int
+        default: 10
+        description: Days to keep alerts and detections.
+      edge_server_frigate_config_merge:
+        type: bool
+        default: true
+        description: Let the deploy script put the settings above into an existing config.yml (never the cameras).
+      edge_server_frigate_storage_dir:
+        type: path
+        default: /mnt/storage
+        description: Folder for the recordings (in its subfolder frigate).
+      edge_server_frigate_drive_uuid:
+        type: str
+        default: ""
+        description: >-
+          File system to mount there. It must exist; the role never formats anything. Empty uses what is mounted there,
+          or the system disk.
+      edge_server_frigate_storage_migrate:
+        type: bool
+        default: false
+        description: >-
+          When edge_server_frigate_storage_dir changes, copy the recordings to the new folder (the old ones stay).
+      edge_server_frigate_verify_from:
+        type: str
+        default: ""
+        description: >-
+          Inventory host to look at this one from, in addition to the checks on the host itself. It must be allowed to
+          reach the web UI.
+  validate:
+    short_description: Check all input and what the host must offer, without changing anything
+    options: *options
+  verify:
+    short_description: Check what is deployed, without changing anything
+    options: *options

@@ -1,0 +1,27 @@
+---
+# What the deploy script is responsible for
+- name: Wait until Home Assistant runs
+  ansible.builtin.command:
+    argv: [python3, -I, -c, "{{ lookup('ansible.builtin.file', role_path ~ '/../host/files/containers.py') }}", homeassistant, ""]
+  register: edge_server__container
+  until: edge_server__container.rc == 0
+  retries: "{{ (edge_server__patience | int) // 10 }}"
+  delay: 10
+  changed_when: false
+  failed_when: false
+  check_mode: false
+
+- name: The container runs
+  ansible.builtin.assert:
+    that: edge_server__container.rc == 0
+    fail_msg: "{{ edge_server__container.stderr | trim }} (after {{ edge_server__patience }} seconds). See 'docker logs homeassistant' on the host"
+    quiet: true
+
+- name: Home Assistant answers
+  ansible.builtin.uri:
+    url: http://127.0.0.1:8123/manifest.json
+  register: edge_server__ha
+  until: edge_server__ha is succeeded
+  retries: "{{ (edge_server__patience | int) // 10 }}"
+  delay: 10
+  check_mode: false

@@ -1,0 +1,13 @@
+---
+# Checks only, of the host itself: each component role has its own. Usable on its own (tasks_from: verify).
+- name: Read what was deployed last
+  ansible.builtin.include_tasks: read_state.yml
+
+- name: Something was deployed
+  ansible.builtin.assert:
+    that: edge_server__last.state | length > 0
+    fail_msg: "This role has not deployed to this host yet, or its state file is unreadable"
+    quiet: true
+
+- name: Check the host
+  ansible.builtin.include_tasks: verify_service.yml

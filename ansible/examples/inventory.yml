@@ -1,0 +1,28 @@
+---
+# Settings belong to the host or a group, not to the play: the host role passes on what the others need.
+edge_servers:
+  vars:
+    edge_server_version: "0000000000000000000000000000000000000000"  # a commit of this repository
+  hosts:
+    nvr:
+      ansible_host: 192.0.2.10
+      edge_server_frigate_drive_uuid: 11111111-2222-3333-4444-555555555555
+      # Secrets come from a vault or SOPS file, never from here
+      edge_server_mqtt_pass: "{{ vault_mqtt_pass }}"
+      edge_server_telegram_bot_token: "{{ vault_telegram_bot_token_nvr }}"  # one bot per host
+      edge_server_telegram_allowed_ids: [1001]
+      # Besides the local network, which always reaches Frigate, MQTT and Home Assistant
+      edge_server_firewall_allow:
+        - {address: 198.51.100.7, port: 8971, proto: tcp, service: frigate}
+    home:
+      ansible_host: 192.0.2.11
+      edge_server_mqtt_pass: "{{ vault_mqtt_pass }}"
+      edge_server_homeassistant_network: host
+frigate:
+  hosts: {nvr: {}}
+homeassistant:
+  hosts: {home: {}}
+mqtt:
+  hosts: {nvr: {}, home: {}}
+telegram_bot:
+  hosts: {nvr: {}}

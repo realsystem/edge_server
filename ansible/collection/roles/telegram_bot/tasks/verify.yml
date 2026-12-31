@@ -1,0 +1,7 @@
+---
+# Checks only. Usable on its own (tasks_from: verify).
+- name: Check the service
+  ansible.builtin.include_tasks: verify_service.yml
+
+- name: Check the connection to Telegram
+  ansible.builtin.include_tasks: verify_external.yml

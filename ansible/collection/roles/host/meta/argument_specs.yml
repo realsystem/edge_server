@@ -1,0 +1,221 @@
+---
+argument_specs:
+  main:
+    short_description: Install or update an edge_server host, then check it
+    description:
+      - >-
+          Runs the repository's deploy-edge-server.sh once, for the component roles applied before it, when the version,
+          a setting or the state of the host calls for it.
+    options: &options
+      edge_server_version:
+        type: str
+        required: true
+        description: >-
+          Commit of edge_server to deploy, all 40 characters. A branch or tag only with edge_server_allow_unpinned.
+      edge_server_allow_unpinned:
+        type: bool
+        default: false
+        description: Accept a branch or tag as edge_server_version. For tests.
+      edge_server_repo_url:
+        type: str
+        default: https://github.com/realsystem/edge_server.git
+        description: Repository to fetch from.
+      edge_server_checkout_dir:
+        type: path
+        default: /opt/realsystem/edge_server
+        description: The role's own checkout, owned by root. Local changes in it stop the role.
+      edge_server_takeover_allow_changes:
+        type: bool
+        default: false
+        description: >-
+          First run over an installation made by hand: go on although the settings differ from what is there. validate
+          lists the differences.
+      edge_server_remove_components:
+        type: list
+        default: []
+        elements: str
+        choices: [frigate, homeassistant, mqtt, telegram_bot]
+        description: >-
+          Components (frigate, homeassistant, mqtt, telegram_bot) that may go from a host that has them. Without it
+          a role that is missing stops the run. Containers are removed, data and configuration never.
+      edge_server_pull_images:
+        type: str
+        default: missing
+        choices: [missing, always]
+        description: >-
+          missing fetches only images that are not on the host, so a change of one component restarts no other.
+          always also fetches newer builds of the tags in use, like stable.
+      edge_server_firewall_allow:
+        type: list
+        default: []
+        elements: dict
+        description: >-
+          Who may reach what besides the local network, for all software on this host. This role owns the firewall; a
+          rule that is not in the list is removed. A port that a container of another project publishes is then
+          open for the listed addresses only.
+        options:
+          address:
+            type: str
+            required: true
+            description: IPv4 address or network, like 192.0.2.7 or 192.0.2.0/24.
+          port:
+            type: int
+            required: true
+            description: Port on this host.
+          proto:
+            type: str
+            default: tcp
+            choices: [tcp, udp]
+            description: Protocol.
+          service:
+            type: str
+            description: For the reader only.
+      edge_server_local_subnet:
+        type: str
+        default: ""
+        description: >-
+          Network that may reach Frigate, MQTT and Home Assistant, like 192.0.2.0/24. Empty is the network of the wired
+          interface.
+      edge_server_pxe_firewall:
+        type: bool
+        default: false
+        description: Open the network boot ports for a boot server on this host.
+      edge_server_pxe_http_port:
+        type: int
+        default: 8069
+        description: HTTP port of that boot server.
+      edge_server_tailscale_auth_key:
+        type: str
+        default: ""
+        no_log: true
+        description: Joins Tailscale during an installation. Not needed on a host that has joined.
+      edge_server_timezone:
+        type: str
+        default: ""
+        description: Time zone, like Europe/Berlin. Empty keeps the host's.
+      edge_server_host_type:
+        type: str
+        default: ""
+        choices: ["", laptop, server]
+        description: laptop ignores the lid and never sleeps. Empty detects.
+      edge_server_cpu_no_turbo:
+        type: bool
+        default: false
+        description: Keep an Intel CPU out of turbo boost.
+      edge_server_md_alert:
+        type: bool
+        default: false
+        description: Local alerts for software RAID.
+      edge_server_config_backup_dir:
+        type: str
+        default: ""
+        description: Folder for a nightly backup of the configuration. Empty is no backup.
+      edge_server_config_backup_keep:
+        type: int
+        default: 14
+        description: Backups to keep.
+      edge_server_serial_console:
+        type: bool
+        default: false
+        description: Kernel console, boot menu and login on a serial port.
+      edge_server_serial_console_port:
+        type: str
+        default: auto
+        description: The port, like ttyS0.
+      edge_server_serial_console_baud:
+        type: int
+        default: 115200
+        description: Its speed.
+      edge_server_serial_grub_timeout:
+        type: int
+        default: 5
+        description: Seconds the boot menu waits.
+      edge_server_heartbeat:
+        type: bool
+        default: false
+        description: Report to an outside monitor every few minutes.
+      edge_server_heartbeat_url:
+        type: str
+        default: ""
+        no_log: true
+        description: The monitor's push URL. Required with edge_server_heartbeat.
+      edge_server_heartbeat_name:
+        type: str
+        default: ""
+        description: Name in the heartbeat's message.
+      edge_server_install_glances:
+        type: bool
+        default: false
+        description: >-
+          Run Glances, system readings for Home Assistant.
+      edge_server_glances_port:
+        type: int
+        default: 61208
+        description: Its port.
+      edge_server_glances_hostname:
+        type: str
+        default: ""
+        description: Name it reports. Empty is the host's.
+      edge_server_install_processor:
+        type: bool
+        default: false
+        description: Run the job queue's control plane.
+      edge_server_processor_image:
+        type: str
+        default: ""
+        description: Image. Empty is the one this version of edge_server pins.
+      edge_server_processor_port:
+        type: int
+        default: 8090
+        description: Its port.
+      edge_server_processor_bind:
+        type: str
+        default: ""
+        description: Address to publish it on. Empty is the Tailscale address.
+      edge_server_processor_admin_email:
+        type: str
+        default: owner@edge.local
+        description: Its admin account.
+      edge_server_processor_worker_auth:
+        type: str
+        default: signature
+        description: How workers prove who they are.
+      edge_server_victron_install:
+        type: bool
+        default: false
+        description: Victron Smart Shunt reader.
+      edge_server_victron_address:
+        type: str
+        default: ""
+        description: Its Bluetooth address.
+      edge_server_victron_key:
+        type: str
+        default: ""
+        no_log: true
+        description: Its encryption key (32 hex digits).
+      edge_server_renogy_install:
+        type: bool
+        default: false
+        description: Renogy Rover reader.
+      edge_server_renogy_address:
+        type: str
+        default: ""
+        description: Its Bluetooth address.
+      edge_server_nut_power_install:
+        type: bool
+        default: false
+        description: Shut a laptop down when its battery runs low.
+      edge_server_nut_shutdown_delay:
+        type: int
+        default: 600
+        description: Seconds on battery before that.
+      edge_server_nut_low_battery:
+        type: int
+        default: 20
+        description: Or below this charge in percent.
+  validate:
+    short_description: Check all input and what the host must offer, without changing anything
+    options: *options
+  verify:
+    short_description: Check what is deployed, without changing anything
+    options: *options

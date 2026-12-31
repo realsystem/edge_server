@@ -1,0 +1,55 @@
+---
+# Input and preconditions. Read-only. Ends with the settings for the host role, which deploys them.
+- name: Check the options
+  ansible.builtin.assert:
+    that: item.ok
+    fail_msg: "{{ item.msg }}"
+    quiet: true
+  loop:
+    - ok: "{{ edge_server_frigate_image is match('^$|^[a-z0-9][A-Za-z0-9./:@_-]*$') }}"
+      msg: "edge_server_frigate_image is not an image name"
+    - ok: "{{ edge_server_frigate_objects is match('^[a-z_ ]+(,[a-z_ ]+)*$') }}"
+      msg: "edge_server_frigate_objects must be people, common, all or labels separated by commas"
+    - ok: "{{ edge_server_frigate_record_days | int in range(0, 3651) and edge_server_frigate_alert_days | int in range(0, 3651) }}"
+      msg: "edge_server_frigate_record_days and edge_server_frigate_alert_days must be 0 to 3650"
+    - ok: "{{ edge_server_frigate_storage_dir is match('^/[A-Za-z0-9._/-]+$') }}"
+      msg: "edge_server_frigate_storage_dir must be an absolute path of plain characters"
+    - ok: "{{ edge_server_frigate_drive_uuid is match('^[A-Za-z0-9-]*$') }}"
+      msg: "edge_server_frigate_drive_uuid is not a file system UUID"
+  loop_control:
+    label: "{{ item.msg | split(' ') | first }}"
+
+- name: Look for the drive
+  ansible.builtin.command:
+    argv: [/usr/sbin/blkid, -U, "{{ edge_server_frigate_drive_uuid }}"]
+  register: edge_server__drive
+  changed_when: false
+  failed_when: false
+  check_mode: false
+  when: edge_server_frigate_drive_uuid | length > 0
+
+- name: Check the drive
+  ansible.builtin.assert:
+    that: edge_server__drive.rc == 0
+    fail_msg: >-
+      There is no file system with the UUID {{ edge_server_frigate_drive_uuid }} (edge_server_frigate_drive_uuid):
+      recordings would fill the system disk
+    quiet: true
+  when: edge_server_frigate_drive_uuid | length > 0
+
+- name: Look for the GPU
+  ansible.builtin.stat:
+    path: /dev/dri/renderD128
+  register: edge_server__gpu
+
+- name: Check the GPU
+  ansible.builtin.assert:
+    that: edge_server__gpu.stat.exists or (edge_server_frigate_detector != 'openvino-gpu' and edge_server_frigate_hwaccel != 'true')
+    fail_msg: >-
+      This host has no /dev/dri/renderD128, which edge_server_frigate_detector=openvino-gpu and edge_server_frigate_hwaccel=true need.
+      auto uses what is there
+    quiet: true
+
+- name: Hand the settings to the host role
+  ansible.builtin.set_fact:
+    edge_server__components: "{{ edge_server__components | default({}) | combine({'frigate': edge_server_frigate__settings}) }}"

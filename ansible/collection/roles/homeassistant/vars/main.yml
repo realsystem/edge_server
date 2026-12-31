@@ -1,0 +1,8 @@
+---
+# For the deploy script, as environment variables
+edge_server_homeassistant__settings:
+  INSTALL_HOMEASSISTANT: "true"
+  HOMEASSISTANT_IMAGE: "{{ edge_server_homeassistant_image }}"
+  HOMEASSISTANT_NETWORK: "{{ edge_server_homeassistant_network }}"
+  HOMEASSISTANT_DEVICES: "{{ edge_server_homeassistant_devices | join(' ') }}"
+edge_server__patience: 600

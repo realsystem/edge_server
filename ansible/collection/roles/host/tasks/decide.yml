@@ -1,0 +1,28 @@
+---
+- name: Look up the commit of a branch
+  ansible.builtin.command:
+    argv: [git, ls-remote, --exit-code, "{{ edge_server_repo_url }}", "{{ edge_server_version }}"]
+  environment:
+    GIT_TERMINAL_PROMPT: "0"
+  register: edge_server__remote
+  changed_when: false
+  failed_when: edge_server__remote.rc != 0 and edge_server__last.head != ''
+  check_mode: false
+  when: edge_server_version is not match('^[0-9a-f]{40}$')
+
+- name: Compare with the inventory
+  ansible.builtin.set_fact:
+    edge_server__reasons: "{{ edge_server__compared | select | list }}"
+    edge_server__changes: "{{ edge_server__changed_settings }}"
+
+- name: Is what should run healthy
+  when: edge_server__reasons | length == 0
+  block:
+    - name: Check the services
+      ansible.builtin.include_tasks: verify_all.yml
+      vars:
+        edge_server__patience: 120
+  rescue:
+    - name: The host needs the deploy script
+      ansible.builtin.set_fact:
+        edge_server__reasons: ["the host is not as it should be: {{ ansible_failed_result.msg | default('a check failed') }}"]

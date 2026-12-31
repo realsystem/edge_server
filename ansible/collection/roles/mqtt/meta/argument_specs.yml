@@ -1,0 +1,24 @@
+---
+argument_specs:
+  main:
+    short_description: Mosquitto MQTT broker on an edge_server host
+    description:
+      - >-
+          Checks the settings and hands them to realsystem.edge_server.host, which must come after this role.
+    options: &options
+      edge_server_mqtt_user:
+        type: str
+        default: admin
+        description: The deploy's own account.
+      edge_server_mqtt_pass:
+        type: str
+        required: true
+        no_log: true
+        description: >-
+          Its password.
+  validate:
+    short_description: Check all input and what the host must offer, without changing anything
+    options: *options
+  verify:
+    short_description: Check what is deployed, without changing anything
+    options: *options

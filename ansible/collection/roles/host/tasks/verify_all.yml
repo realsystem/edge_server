@@ -1,0 +1,12 @@
+---
+# The host and every component on it
+- name: Check the host
+  ansible.builtin.include_tasks: verify_service.yml
+
+- name: Check the components
+  ansible.builtin.include_role:
+    name: "realsystem.edge_server.{{ component }}"
+    tasks_from: verify_service
+  loop: "{{ edge_server__on }}"
+  loop_control:
+    loop_var: component

@@ -1,0 +1,20 @@
+---
+# For the deploy script, as environment variables. Cameras are not here: they live in Frigate's own config.yml,
+# which this role never touches.
+edge_server_frigate__settings:
+  INSTALL_FRIGATE: "true"
+  FRIGATE_IMAGE: "{{ edge_server_frigate_image }}"
+  ENABLE_HWACCEL: "{{ edge_server_frigate_hwaccel }}"
+  FRIGATE_DETECTOR: "{{ edge_server_frigate_detector }}"
+  FRIGATE_OBJECTS: "{{ edge_server_frigate_objects }}"
+  FRIGATE_RECORD_MODE: "{{ edge_server_frigate_record_mode }}"
+  FRIGATE_RECORD_DAYS: "{{ edge_server_frigate_record_days | string }}"
+  FRIGATE_ALERT_DAYS: "{{ edge_server_frigate_alert_days | string }}"
+  FRIGATE_CONFIG_MERGE: "{{ edge_server_frigate_config_merge | bool | string | lower }}"
+  EDGE_STORAGE_DIR: "{{ edge_server_frigate_storage_dir }}"
+  EXTERNAL_DRIVE_UUID: "{{ edge_server_frigate_drive_uuid }}"
+  STORAGE_MIGRATE: "{{ edge_server_frigate_storage_migrate | bool | string | lower }}"
+# Bounded waits in seconds: how long Frigate may take to answer, and a camera to deliver frames
+edge_server__patience: 600
+edge_server__camera_patience: 180
+edge_server__address: "{{ (edge_server__lan.stdout | from_json | first).prefsrc }}"

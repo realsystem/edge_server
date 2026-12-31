@@ -1,0 +1,46 @@
+---
+argument_specs:
+  main:
+    short_description: Telegram bot of an edge_server host
+    description:
+      - >-
+          Checks the settings and hands them to realsystem.edge_server.host, which must come after this role.
+    options: &options
+      edge_server_telegram_bot_token:
+        type: str
+        required: true
+        no_log: true
+        description: >-
+          The bot's token. One bot per host: two hosts with the same token take each other's messages.
+      edge_server_telegram_allowed_ids:
+        type: list
+        required: true
+        elements: int
+        description: >-
+          Telegram user ids that may use the bot.
+      edge_server_telegram_owner_totp_secret:
+        type: str
+        default: ""
+        no_log: true
+        description: >-
+          Authenticator secret (base32) for /reboot, /restart and /logs, which are off without it. One per host.
+          /redeploy is always off on a managed host.
+      edge_server_telegram_ha_host:
+        type: str
+        default: ""
+        description: Home Assistant that the Telegram bot watches. Empty is none.
+      edge_server_telegram_ha_port:
+        type: int
+        default: 8123
+        description: Its port.
+      edge_server_telegram_extra:
+        type: dict
+        default: {}
+        no_log: true
+        description: Further lines for the bot's .telegram file, NAME to value (alert limits and so on).
+  validate:
+    short_description: Check all input and what the host must offer, without changing anything
+    options: *options
+  verify:
+    short_description: Check what is deployed, without changing anything
+    options: *options

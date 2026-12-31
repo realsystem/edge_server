@@ -1,0 +1,5 @@
+---
+edge_server_telegram_owner_totp_secret: ""
+edge_server_telegram_ha_host: ""
+edge_server_telegram_ha_port: 8123
+edge_server_telegram_extra: {}

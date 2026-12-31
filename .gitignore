@@ -50,3 +50,7 @@ tests/ha-integration/mosquitto/log/
 
 # Diagnostics reports (private IPs, config)
 edge-diagnostics-*.txt
+
+# Ansible (what ansible-lint and collection builds leave behind)
+.ansible/
+realsystem-edge_server-*.tar.gz

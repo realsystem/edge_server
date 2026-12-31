@@ -1,0 +1,167 @@
+---
+edge_server__app_dir: /opt/edge-server
+edge_server__state_dir: /var/lib/realsystem
+edge_server__state_file: /var/lib/realsystem/edge_server.json
+# Exists from the start of an installation until it is checked: a run that broke off is repeated
+edge_server__unfinished_file: /var/lib/realsystem/edge_server.unfinished
+edge_server__heartbeat_file: /var/lib/realsystem/edge_server.heartbeat-url
+
+# What the component roles handed over: {name: {SETTING: value}}. Without them (verify on its own) what was deployed.
+edge_server__wanted: >-
+  {{ edge_server__components | default((edge_server__state_read.stdout | default('{}') | from_json).state.components | default({})
+     | dict2items | rejectattr('key', 'eq', 'host') | items2dict) }}
+edge_server__on: "{{ edge_server__names | select('in', edge_server__wanted) | list }}"
+edge_server__names: [mqtt, frigate, homeassistant, telegram_bot]
+edge_server__container_of: {mqtt: mosquitto, frigate: frigate, homeassistant: homeassistant, telegram_bot: telegram-bot}
+# main.yml says true: there a run without components is a mistake
+edge_server__deploying: false
+edge_server__missing: "{{ (edge_server__host.stdout | from_json).components | difference(edge_server__on + edge_server_remove_components) }}"
+
+# Settings of the deploy script that are not secret, as environment variables. Every one is given on every run:
+# what is not given would be the script's default, and FIREWALL_ALLOW and REDEPLOY_ENABLED the last saved value.
+# A component that is not applied is off; its other settings do not matter then.
+edge_server__settings: >-
+  {{ ([{'INSTALL_FRIGATE': 'false', 'INSTALL_MQTT': 'false', 'INSTALL_HOMEASSISTANT': 'false', 'INSTALL_TELEGRAM_BOT': 'false',
+       'REDEPLOY_ENABLED': 'false', 'HA_HOST': ''}, edge_server__host_settings] + edge_server__wanted.values() | list) | combine }}
+edge_server__host_settings:
+  BATCH_MODE: "true"
+  PULL_IMAGES: "{{ edge_server_pull_images }}"
+  INSTALL_GLANCES: "{{ edge_server_install_glances | bool | string | lower }}"
+  LOCAL_SUBNET: "{{ edge_server_local_subnet }}"
+  PXE_FIREWALL: "{{ edge_server_pxe_firewall | bool | string | lower }}"
+  PXE_HTTP_PORT: "{{ edge_server_pxe_http_port | string }}"
+  TIMEZONE: "{{ edge_server_timezone }}"
+  HOST_TYPE: "{{ edge_server_host_type }}"
+  CPU_NO_TURBO: "{{ edge_server_cpu_no_turbo | bool | string | lower }}"
+  MD_ALERT: "{{ edge_server_md_alert | bool | string | lower }}"
+  CONFIG_BACKUP_DIR: "{{ edge_server_config_backup_dir }}"
+  CONFIG_BACKUP_KEEP: "{{ edge_server_config_backup_keep | string }}"
+  SERIAL_CONSOLE: "{{ edge_server_serial_console | bool | string | lower }}"
+  SERIAL_CONSOLE_PORT: "{{ edge_server_serial_console_port }}"
+  SERIAL_CONSOLE_BAUD: "{{ edge_server_serial_console_baud | string }}"
+  SERIAL_GRUB_TIMEOUT: "{{ edge_server_serial_grub_timeout | string }}"
+  HEARTBEAT: "{{ edge_server_heartbeat | bool | string | lower }}"
+  HEARTBEAT_NAME: "{{ edge_server_heartbeat_name }}"
+  GLANCES_PORT: "{{ edge_server_glances_port | string }}"
+  GLANCES_HOSTNAME: "{{ edge_server_glances_hostname }}"
+  INSTALL_PROCESSOR: "{{ edge_server_install_processor | bool | string | lower }}"
+  PROCESSOR_IMAGE: "{{ edge_server_processor_image }}"
+  PROCESSOR_PORT: "{{ edge_server_processor_port | string }}"
+  PROCESSOR_BIND: "{{ edge_server_processor_bind }}"
+  PROCESSOR_ADMIN_EMAIL: "{{ edge_server_processor_admin_email }}"
+  PROCESSOR_WORKER_AUTH: "{{ edge_server_processor_worker_auth }}"
+  VICTRON_INSTALL: "{{ edge_server_victron_install | bool | string | lower }}"
+  VICTRON_ADDRESS: "{{ edge_server_victron_address }}"
+  RENOGY_INSTALL: "{{ edge_server_renogy_install | bool | string | lower }}"
+  RENOGY_ADDRESS: "{{ edge_server_renogy_address }}"
+  NUT_POWER_INSTALL: "{{ edge_server_nut_power_install | bool | string | lower }}"
+  NUT_SHUTDOWN_DELAY: "{{ edge_server_nut_shutdown_delay | string }}"
+  NUT_LOW_BATTERY: "{{ edge_server_nut_low_battery | string }}"
+  # ADDRESS:PORT/PROTOCOL ...
+  FIREWALL_ALLOW: >-
+    {{ edge_server_firewall_allow | map(attribute='address')
+       | zip(edge_server_firewall_allow | map(attribute='port'), edge_server_firewall_allow | map(attribute='proto', default='tcp'))
+       | map('join', ':') | map('regex_replace', ':(tcp|udp)$', '/\1') | unique | sort | join(' ') }}
+  HEARTBEAT_URL_FILE: "{{ edge_server__heartbeat_file if edge_server_heartbeat | bool else '' }}"
+
+# Secret ones: only ever in the environment of the deploy script, or in a file of root
+edge_server__secrets: >-
+  {{ {'VICTRON_KEY': edge_server_victron_key} | combine({'MQTT_PASS': edge_server_mqtt_pass} if 'mqtt' in edge_server__on else {}) }}
+edge_server__telegram: >-
+  {{ {'TELEGRAM_BOT_TOKEN': edge_server_telegram_bot_token,
+      'TELEGRAM_ALLOWED_IDS': edge_server_telegram_allowed_ids | join(','),
+      'OWNER_TOTP_SECRET': edge_server_telegram_owner_totp_secret | default('')}
+     | combine(edge_server_telegram_extra | default({})) if 'telegram_bot' in edge_server__on else {} }}
+
+# Everything that calls for the installer when it changes, per component. (Not the Tailscale key: it is used once.)
+edge_server__prints: >-
+  {{ {'host': [edge_server__host_settings, edge_server_victron_key, edge_server_heartbeat_url if edge_server_heartbeat | bool else '']}
+     | combine(edge_server__wanted, {'mqtt': [edge_server__wanted.mqtt, edge_server_mqtt_pass]} if 'mqtt' in edge_server__on else {},
+               {'telegram_bot': [edge_server__wanted.telegram_bot, edge_server__telegram]} if 'telegram_bot' in edge_server__on else {}) }}
+
+# What should run
+edge_server__containers: >-
+  {{ edge_server__on | map('extract', edge_server__container_of) | list
+     + (['processor'] if edge_server_install_processor | bool else [])
+     + (['glances'] if edge_server_install_glances | bool else []) }}
+edge_server__optional_containers: [frigate, mosquitto, homeassistant, telegram-bot, processor, glances]
+# How long a service may take to come up, in seconds
+edge_server__patience: 600
+
+edge_server__telegram_names: >-
+  {{ ['TELEGRAM_BOT_TOKEN', 'TELEGRAM_ALLOWED_IDS', 'OWNER_TOTP_SECRET', 'HA_HOST', 'HA_PORT'] + edge_server_telegram_extra | default({}) | list
+     if 'telegram_bot' in edge_server__on else [] }}
+edge_server__preflight:
+  app_dir: "{{ edge_server__app_dir }}"
+  state_files: ["{{ edge_server__state_file }}", "{{ edge_server__unfinished_file }}"]
+  checkout: "{{ edge_server_checkout_dir }}"
+  timezone: "{{ edge_server_timezone }}"
+
+# decide.yml
+edge_server__last: "{{ edge_server__state_read.stdout | from_json }}"
+# The commit to deploy: for a branch, the one the repository has now
+edge_server__target: "{{ (edge_server__remote.stdout | default('', true)).split() | first | default(edge_server_version) }}"
+edge_server__compared:
+  - "{{ 'the state file is unreadable' if edge_server__last.unreadable else '' }}"
+  - "{{ 'first run on this host' if not edge_server__last.unreadable and not edge_server__last.state else '' }}"
+  - "{{ 'the last installation did not finish' if edge_server__last.unfinished else '' }}"
+  - >-
+    {{ 'version ' ~ edge_server__last.state.version[:12] ~ ' becomes ' ~ edge_server__target[:12]
+       if edge_server__last.state and edge_server__target != edge_server__last.state.version else '' }}
+  - "{{ edge_server__changed_components }}"
+  - >-
+    {{ 'docker-compose.yml is not the one of the last run' if edge_server__last.state and
+       edge_server__last.state.compose != edge_server__last.compose else '' }}
+edge_server__changed_components: >-
+  {%- set old = edge_server__last.state.components | default({}) -%}
+  {%- for name in (['host'] + edge_server__names) if edge_server__last.state -%}
+  {%- set now = (edge_server__last.state.salt ~ edge_server__prints[name] | to_json(sort_keys=true)) | hash('sha256') if name in edge_server__prints else '' -%}
+  {%- if name in edge_server__prints and name not in old -%}{{ name }} is new;{{ ' ' }}
+  {%- elif name in old and name not in edge_server__prints -%}{{ name }} goes, its data stays;{{ ' ' }}
+  {%- elif name in old and now != old[name].sha256 -%}the settings of {{ name }} changed;{{ ' ' }}
+  {%- endif -%}
+  {%- endfor -%}{{ '' }}
+# NAME: old -> new, never a secret
+edge_server__changed_settings: >-
+  {% for name, value in edge_server__settings | dictsort
+     if edge_server__last.state and edge_server__last.state.settings[name] | default('') != value -%}
+  {{ name }}: '{{ edge_server__last.state.settings[name] | default('') }}' -> '{{ value }}'{{ ' ' }}
+  {%- endfor %}{{ '' }}
+
+# record.yml
+edge_server__new_state:
+  version: "{{ (edge_server__now.stdout | from_json).head }}"
+  time: "{{ now(utc=true).strftime('%Y-%m-%dT%H:%M:%SZ') }}"
+  salt: "{{ edge_server__salt.stdout }}"
+  compose: "{{ (edge_server__now.stdout | from_json).compose }}"
+  settings: "{{ edge_server__settings }}"
+  components: >-
+    {%- set found = edge_server__now.stdout | from_json -%}
+    {%- set out = {} -%}
+    {%- for name, values in edge_server__prints.items() -%}
+    {%- set _ = out.update({name: {'version': found.head, 'sha256': (edge_server__salt.stdout ~ values | to_json(sort_keys=true)) | hash('sha256'),
+                                   'image': found.images[edge_server__container_of[name] | default('')] | default('')}}) -%}
+    {%- endfor -%}{{ out }}
+
+# What the checks need to know
+edge_server__firewall_want:
+  allow: "{{ edge_server_firewall_allow }}"
+  subnet: "{{ edge_server_local_subnet }}"
+  # The deploy script's own ports (lib/services.sh); 7443 is a fleet's control plane, which this role does not set up
+  own_ports: [8971, 1883, 8123, "{{ edge_server_glances_port | int }}", "{{ edge_server_processor_port | int }}", 7443]
+  frigate: "{{ 'frigate' in edge_server__on }}"
+  mqtt: "{{ 'mqtt' in edge_server__on }}"
+  homeassistant: "{{ 'homeassistant' in edge_server__on }}"
+  host_network: "{{ (edge_server__wanted.homeassistant.HOMEASSISTANT_NETWORK
+                     | default((edge_server__state_read.stdout | default('{}') | from_json).state.settings.HOMEASSISTANT_NETWORK | default(''))) == 'host' }}"
+  pxe: "{{ edge_server_pxe_firewall | bool }}"
+  pxe_port: "{{ edge_server_pxe_http_port }}"
+
+# An add-on that is installed but not in the inventory is left alone (the deploy script does the same)
+edge_server__units: >-
+  {{ [{'name': 'edge-docker-firewall.service', 'wanted': true},
+      {'name': 'edge-server-health.timer', 'wanted': true},
+      {'name': 'edge-redeploy.path', 'wanted': false},
+      {'name': 'edge-heartbeat.timer', 'wanted': edge_server_heartbeat | bool}]
+     + ([{'name': 'victron-shunt.service', 'wanted': true}] if edge_server_victron_install | bool else [])
+     + ([{'name': 'renogy-rover.service', 'wanted': true}] if edge_server_renogy_install | bool else []) }}

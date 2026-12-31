@@ -1,0 +1,13 @@
+---
+galaxy_info:
+  role_name: homeassistant
+  author: realsystem
+  description: Home Assistant in a container on an edge_server host
+  license: Apache-2.0
+  min_ansible_version: "2.17"
+  platforms:
+    - name: Ubuntu
+      versions: [all]
+    - name: Debian
+      versions: [trixie]
+dependencies: []

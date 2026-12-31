@@ -1,0 +1,137 @@
+---
+- name: Look for git
+  ansible.builtin.stat:
+    path: /usr/bin/git
+  register: edge_server__git
+
+- name: Install git
+  ansible.builtin.apt:
+    name: git
+    update_cache: true
+  when: not edge_server__git.stat.exists
+
+- name: Create the folders of root
+  ansible.builtin.file:
+    path: "{{ item.path }}"
+    state: directory
+    owner: root
+    group: root
+    mode: "{{ item.mode }}"
+  loop:
+    - {path: "{{ edge_server_checkout_dir | dirname }}", mode: "0755"}
+    - {path: "{{ edge_server__state_dir }}", mode: "0700"}
+  loop_control:
+    label: "{{ item.path }}"
+
+- name: Check out the version
+  ansible.builtin.git:
+    repo: "{{ edge_server_repo_url }}"
+    dest: "{{ edge_server_checkout_dir }}"
+    version: "{{ edge_server__target }}"
+  environment:
+    GIT_TERMINAL_PROMPT: "0"
+  register: edge_server__source
+  when: edge_server__last.head != edge_server__target
+
+- name: Check that this version can be managed
+  ansible.builtin.command:
+    argv: [grep, -q, "^INSTALL_FRIGATE=", "{{ edge_server_checkout_dir }}/lib/config.sh"]
+  register: edge_server__managed
+  changed_when: false
+  failed_when: false
+
+- name: Stop on a version that is too old
+  ansible.builtin.assert:
+    that: edge_server__managed.rc == 0
+    fail_msg: "edge_server {{ edge_server_version }} is older than this role: it has no INSTALL_FRIGATE setting. Nothing was changed."
+    quiet: true
+
+- name: Mark the installation as started
+  ansible.builtin.copy:
+    content: "{{ edge_server_version }}\n"
+    dest: "{{ edge_server__unfinished_file }}"
+    owner: root
+    group: root
+    mode: "0600"
+
+- name: Write the monitor's push URL
+  ansible.builtin.copy:
+    content: "{{ edge_server_heartbeat_url }}\n"
+    dest: "{{ edge_server__heartbeat_file }}"
+    owner: root
+    group: root
+    mode: "0600"
+  no_log: true
+  when: edge_server_heartbeat | bool
+
+# The script's own backup: compose file, Frigate's config, .telegram and settings, the newest five
+- name: Back up the installation that is there
+  ansible.builtin.command:
+    argv: [bash, -c, "source ./deploy-edge-server.sh && backup_for_redeploy"]
+    chdir: "{{ edge_server_checkout_dir }}"
+  changed_when: true
+  when: edge_server__last.compose != ''
+
+- name: Deploy
+  block:
+    - name: Create a file for the bot's settings
+      ansible.builtin.tempfile:
+        prefix: edge-telegram.
+      register: edge_server__telegram_file
+      when: "'telegram_bot' in edge_server__on"
+
+    - name: Fill it
+      ansible.builtin.copy:
+        content: "{% for k, v in (edge_server__telegram | dictsort) if v | string %}{{ k }}={{ v }}\n{% endfor %}"
+        dest: "{{ edge_server__telegram_file.path }}"
+        owner: root
+        group: root
+        mode: "0600"
+      no_log: true
+      when: "'telegram_bot' in edge_server__on"
+
+    # Not --auto, which deploys the newest release, and not --auto-apply, where a value saved earlier
+    # would stand in for an option that was taken out of the inventory. SUDO_USER: the script would put
+    # the login user into the docker group, which is root without a password.
+    - name: Run deploy-edge-server.sh
+      ansible.builtin.command:
+        argv: ["{{ edge_server_checkout_dir }}/deploy-edge-server.sh"]
+        chdir: "{{ edge_server_checkout_dir }}"
+      environment: >-
+        {{ edge_server__settings | combine(edge_server__secrets,
+           {'TAILSCALE_AUTH_KEY': edge_server_tailscale_auth_key,
+            'TELEGRAM_CREDENTIALS_FILE': edge_server__telegram_file.path | default(''),
+            'SUDO_USER': 'root', 'LC_ALL': 'C.UTF-8'}) }}
+      async: 3600
+      poll: 10
+      register: edge_server__run
+      changed_when: true
+      failed_when: false
+      no_log: true
+  always:
+    - name: Remove the file with the bot's settings
+      ansible.builtin.file:
+        path: "{{ edge_server__telegram_file.path }}"
+        state: absent
+      when: edge_server__telegram_file.path is defined
+
+- name: Read what the script warned about
+  ansible.builtin.command:
+    argv: [sh, -c, "tac /var/log/edge-server-deploy.log | sed '/Starting deployment at/q' | tac | grep -E '\\[(WARN|ERROR)\\]' | tail -n 15"]
+  register: edge_server__warnings
+  changed_when: false
+  failed_when: false
+
+- name: Stop if the script failed
+  ansible.builtin.assert:
+    that: edge_server__run.rc | default(1) == 0
+    fail_msg: >-
+      deploy-edge-server.sh failed (exit {{ edge_server__run.rc | default('unknown') }}). What was running before still runs unless
+      the script had come to restarting it; the next run tries again. See /var/log/edge-server-deploy.log on the host:
+      {{ (edge_server__warnings.stdout_lines + (edge_server__run.stderr_lines | default([]))[-5:]) | join(' | ') }}
+    quiet: true
+
+- name: Show what the script warned about
+  ansible.builtin.debug:
+    var: edge_server__warnings.stdout_lines
+  when: edge_server__warnings.stdout_lines | length > 0

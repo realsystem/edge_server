@@ -1,0 +1,54 @@
+---
+# What the deploy script is responsible for, besides the components. The quick checks come first.
+- name: Look at the firewall
+  ansible.builtin.command:
+    argv: [python3, -I, -c, "{{ lookup('ansible.builtin.file', 'firewall.py') }}"]
+    stdin: "{{ edge_server__firewall_want | to_json }}"
+  register: edge_server__firewall
+  changed_when: false
+  failed_when: false
+  check_mode: false
+
+- name: The firewall has exactly the wanted rules
+  ansible.builtin.assert:
+    that: edge_server__firewall.rc == 0
+    fail_msg: "Firewall: {{ edge_server__firewall.stderr | trim }}. See 'ufw status' on the host"
+    quiet: true
+
+- name: Look at the systemd units
+  ansible.builtin.command:
+    argv: [systemctl, is-active, "{{ item.name }}"]
+  loop: "{{ edge_server__units }}"
+  loop_control:
+    label: "{{ item.name }}"
+  register: edge_server__unit_states
+  changed_when: false
+  failed_when: false
+  check_mode: false
+
+- name: The right units are active
+  ansible.builtin.assert:
+    that: (item.stdout == 'active') == item.item.wanted
+    fail_msg: "{{ item.item.name }} is {{ item.stdout }}. See 'systemctl status {{ item.item.name }}' on the host"
+    quiet: true
+  loop: "{{ edge_server__unit_states.results }}"
+  loop_control:
+    label: "{{ item.item.name }}"
+
+- name: Wait until the containers are healthy
+  ansible.builtin.command:
+    argv: [python3, -I, -c, "{{ lookup('ansible.builtin.file', 'containers.py') }}", "{{ edge_server__containers | join(',') }}",
+           "{{ edge_server__optional_containers | join(',') }}"]
+  register: edge_server__ps
+  until: edge_server__ps.rc == 0
+  retries: "{{ (edge_server__patience | int) // 10 }}"
+  delay: 10
+  changed_when: false
+  failed_when: false
+  check_mode: false
+
+- name: The containers are healthy
+  ansible.builtin.assert:
+    that: edge_server__ps.rc == 0
+    fail_msg: "{{ edge_server__ps.stderr | trim }} (after {{ edge_server__patience }} seconds). See 'docker ps -a' and 'docker logs NAME' on the host"
+    quiet: true

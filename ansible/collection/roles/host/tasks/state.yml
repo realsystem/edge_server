@@ -1,0 +1,9 @@
+---
+- name: Read what was deployed last
+  ansible.builtin.include_tasks: read_state.yml
+
+- name: Keep an unreadable state file under another name
+  ansible.builtin.command:
+    argv: [mv, --no-clobber, "{{ edge_server__state_file }}", "{{ edge_server__state_file }}.unreadable-{{ now(utc=true).strftime('%Y%m%dT%H%M%SZ') }}"]
+  changed_when: true
+  when: (edge_server__state_read.stdout | from_json).unreadable
