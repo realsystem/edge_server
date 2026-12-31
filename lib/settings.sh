@@ -18,6 +18,13 @@ load_saved_settings() {
             break
         fi
     done
+    # Every run resets the firewall, so a plain manual run keeps this one too: without it other
+    # software on the host would lose its ports. FIREWALL_ALLOW="" removes the rules.
+    if [[ ! -v FIREWALL_ALLOW && -r "$SETTINGS_FILE" ]]; then
+        # shellcheck source=/dev/null
+        FIREWALL_ALLOW=$(source "$SETTINGS_FILE" > /dev/null && printf '%s' "${FIREWALL_ALLOW:-}") \
+            || FIREWALL_ALLOW=""
+    fi
 }
 
 # Everything a later --auto run needs to repeat this deployment. Not the
