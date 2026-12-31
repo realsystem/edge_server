@@ -30,14 +30,13 @@ case "$1" in
         dir=""
         for a in "$@"; do case "$a" in *:/mosquitto/config | *:/work) dir="${a%:*}" ;; esac; done
         case "$*" in
-            *"-b -c"*)
-                [[ ! -e "$dir/passwd" ]] || { echo "File exists." >&2; exit 1; }  # as the real one
-                echo "${@: -2:1}:$hash" > "$dir/passwd" ;;
             *"mosquitto_passwd -c"*)
                 [[ -z "${HASH_FAILS:-}" ]] || exit 1
+                out="$dir/$(basename "${@: -2:1}")"
+                [[ ! -e "$out" ]] || { echo "File exists." >&2; exit 1; }  # as the real one
                 read -r first; read -r again  # the tool asks twice
                 [[ -n "$first" && "$first" == "$again" ]] || exit 1
-                echo "${@: -1}:$hash" > "$dir/hash" ;;
+                echo "${@: -1}:$hash" > "$out" ;;
         esac ;;
 esac
 exit 0
@@ -120,7 +119,7 @@ class TestContainer:
             "logging": services["frigate"]["logging"],
             "ports": ["8123:8123"],
             "privileged": True,
-            "environment": ["TZ=${TIMEZONE:-America/Los_Angeles}"],
+            "environment": ["TZ=Europe/Berlin"],  # not a variable: systemd does not know it
             "volumes": ["./ha-config:/config", "/etc/localtime:/etc/localtime:ro"],
         }
 
@@ -305,3 +304,196 @@ class TestExtraMqttAccounts:
         assert self.passwd(box) == before
         assert not (box / "app" / "mqtt-users").exists()
         assert not list((box / "app").glob(".mqtt-user.*"))
+
+
+class TestBrokerPassword:
+    """MQTT_PASS: never in a process list, and a changed one reaches the broker and Frigate."""
+
+    NASTY = "a:b c#'\"{x}\\$1"
+
+    def deploy(self, box, password, **env):
+        stack(box, INSTALL_MQTT="true", MQTT_USER="lab", MQTT_PASS=password, **env)
+        return yaml.safe_load((box / "app/frigate/config.yml").read_text())["mqtt"]
+
+    def test_not_an_argument_and_quoted_for_frigate(self, box):
+        mqtt = self.deploy(box, self.NASTY)
+        assert mqtt["password"].format() == "a:b c#'\"{x}\\$1"  # as Frigate reads it
+        assert self.NASTY not in (box / "log").read_text()
+        assert "--signal HUP" not in (box / "log").read_text()  # nothing runs yet
+
+    def test_a_changed_password(self, box):
+        self.deploy(box, "first")
+        mqtt = self.deploy(box, self.NASTY, BROKER_RUNNING="true")
+        assert mqtt["user"] == "lab" and mqtt["password"].format() == self.NASTY
+        assert "docker kill --signal HUP mosquitto" in (box / "log").read_text()
+
+    def test_an_account_from_mqtt_user_stays(self, box):
+        self.deploy(box, "first")
+        cfg = box / "app/frigate/config.yml"
+        cfg.write_text(cfg.read_text().replace("'lab'", "frigate").replace("'first'", "own"))
+        (box / "app/mqtt-users").write_text(f"frigate:{HASH}\n")
+        assert self.deploy(box, "second")["password"] == "own"
+
+
+def test_docker_ports_follow_firewall_allow(box):
+    """UFW does not see the ports Docker publishes: the same list goes into Docker's chain."""
+    for name in ("systemctl", "iptables", "ip6tables"):
+        (box / "bin" / name).write_text(f'#!/usr/bin/env bash\necho "{name} $*" >> "$STUB_LOG"\n')
+        (box / "bin" / name).chmod(0o755)
+    (box / "units").mkdir()
+    env = {"LOCAL_SUBNET": "192.0.2.0/24", "SYSTEMD_DIR": box / "units"}
+    script = box / "app" / "docker-firewall.sh"
+
+    def rules(allow):
+        r = sh(box, "set -euo pipefail; install_host_helpers", FIREWALL_ALLOW=allow, **env)
+        assert r.returncode == 0, r.stdout + r.stderr
+        (box / "log").write_text("")
+        r = subprocess.run([BASH, script], env=environment(box, {}), capture_output=True, text=True)
+        assert r.returncode == 0, r.stderr
+        return [x for x in (box / "log").read_text().splitlines() if "ctorigdstport" in x]
+
+    port, dnat = "-m conntrack --ctorigdstport", "-m conntrack --ctstate DNAT --ctorigdstport"
+    listed = [
+        f"-s 198.51.100.7 -p tcp {port} 1883 -j RETURN",
+        f"-s 203.0.113.0/24 -p tcp {port} 8080 -j RETURN",
+        f"-s 203.0.113.9 -p tcp {port} 8080 -j RETURN",
+        f"-s 203.0.113.0/24 -p udp {port} 53 -j RETURN",
+    ]
+    others = "203.0.113.0/24:8080 203.0.113.9:8080/tcp 203.0.113.0/24:53/udp"
+    got = rules(f"198.51.100.7:1883 bad:1 {others}")
+    assert [x.split("-w -A EDGE-DOCKER-INPUT ")[1] for x in got if "mangle" not in x] == listed
+    # a port that is not ours is closed for all others, whatever Tailscale accepts later
+    closed = [x.split(" -w -t mangle -A EDGE-DOCKER-INPUT ") for x in got if "mangle" in x]
+    assert [x for tool, x in closed if tool == "iptables"] == [
+        *listed[1:],
+        f"-p tcp {dnat} 8080 -j DROP",
+        f"-p udp {dnat} 53 -j DROP",
+    ]
+    local = "-m addrtype --dst-type LOCAL"
+    assert [x for tool, x in closed if tool == "ip6tables"] == [
+        f"-p tcp {dnat} 8080 -j DROP",
+        f"-p tcp {local} {port} 8080 -j DROP",
+        f"-p udp {dnat} 53 -j DROP",
+        f"-p udp {local} {port} 53 -j DROP",
+    ]
+    # without an entry, and with one for an own port, nothing is closed
+    assert rules("") == []
+    assert len(rules("198.51.100.7:8971")) == 1
+    assert "mangle -A" not in (box / "log").read_text()
+    unit = (box / "units" / "edge-docker-firewall.service").read_text()
+    assert "Before=docker.service" in unit  # at boot: the rules first, then the containers
+
+
+def test_openmediavault_says_that_the_list_has_no_effect(box):
+    body = "platform_is_omv() { return 0; }; configure_firewall"
+    r = sh(box, body, FIREWALL_ALLOW="192.0.2.7:8080")
+    assert r.returncode == 0 and "NO effect" in r.stdout and "192.0.2.7:8080" in r.stdout
+    assert "NO effect" not in sh(box, body).stdout
+
+
+def test_tailscale_key_is_not_an_argument(box):
+    body = 'echo "$*" >> "$STUB_LOG"; for a; do case "$a" in *file:*) cat "${a#*file:}" > "$KEY";; esac; done'
+    (box / "bin" / "tailscale").write_text(f"#!/usr/bin/env bash\n{body}\n")
+    (box / "bin" / "systemctl").write_text("#!/usr/bin/env bash\n")
+    for name in ("tailscale", "systemctl"):
+        (box / "bin" / name).chmod(0o755)
+    r = sh(box, "install_tailscale", TAILSCALE_AUTH_KEY="tskey-example", KEY=box / "key")
+    assert r.returncode == 0, r.stderr
+    log = (box / "log").read_text()
+    assert "tskey-example" not in log and (box / "key").read_text() == "tskey-example\n"
+    assert not Path(log.split("file:")[1].split()[0]).exists()
+
+
+def test_images_that_cannot_be_pulled_leave_the_old_compose_file(box):
+    stack(box)
+    compose = box / "app" / "docker-compose.yml"
+    old = compose.read_text()
+    (box / "bin" / "systemctl").write_text("#!/usr/bin/env bash\n")
+    (box / "bin" / "systemctl").chmod(0o755)
+    run = 'set -euo pipefail; log() { echo "$2"; }; create_app_stack; start_services'
+    docker = (box / "bin" / "docker").read_text()
+    fails = 'case "$*" in *--services) echo frigate; exit ;; "compose pull"*) exit 1 ;; esac\n'
+    (box / "bin" / "docker").write_text(docker.replace('case "$1" in', fails + 'case "$1" in'))
+    r = sh(box, run, FRIGATE_IMAGE="example/frigate:none")
+    assert r.returncode == 1 and "no container was changed" in r.stdout
+    assert compose.read_text() == old and "compose up" not in (box / "log").read_text()
+    (box / "bin" / "docker").write_text(docker)
+    r = sh(box, run, FRIGATE_IMAGE="example/frigate:new")
+    assert r.returncode == 0, r.stdout + r.stderr
+    assert "example/frigate:new" in compose.read_text()
+    assert not Path(f"{compose}.previous").exists()
+
+
+class TestWithoutFrigate:
+    """INSTALL_FRIGATE=false (lib/stack.sh, services.sh, network.sh, preflight.sh)."""
+
+    OFF = {"INSTALL_FRIGATE": "false"}
+
+    def test_the_others_are_the_same_and_its_files_stay(self, box):
+        full, _ = stack(box, INSTALL_MQTT="true", MQTT_PASS="x")
+        config = box / "app" / "frigate" / "config.yml"
+        config.write_text("mine\n")
+        left, _ = stack(box, INSTALL_MQTT="true", MQTT_PASS="x", **self.OFF)
+        full.pop("frigate")
+        assert left == full  # so Docker leaves their containers alone
+        assert config.read_text() == "mine\n"
+
+    def test_nothing_of_frigate_is_made_on_a_new_server(self, box):
+        services, _ = stack(box, **self.OFF)
+        assert set(services) == {"homeassistant"}
+        assert not (box / "app" / "frigate").exists()
+
+    def test_the_bot_alone(self, box):
+        env = {"INSTALL_HOMEASSISTANT": "false", "INSTALL_TELEGRAM_BOT": "true", **self.OFF}
+        bot = stack(box, **env)[0]["telegram-bot"]
+        assert "FRIGATE_URL=" in bot["environment"]
+        assert not [v for v in bot["volumes"] if "frigate" in v]
+        with_it = stack(box, **{**env, "INSTALL_FRIGATE": "true"})[0]["telegram-bot"]
+        assert "FRIGATE_URL=http://frigate:5000" in with_it["environment"]
+        assert "STORAGE_PATH=/media/frigate" in with_it["environment"]
+        assert f"{box / 'storage'}/frigate:/media/frigate:ro" in with_it["volumes"]
+
+    def test_nothing_at_all_is_refused_and_the_old_file_stays(self, box):
+        stack(box)
+        compose = box / "app" / "docker-compose.yml"
+        old = compose.read_text()
+        r = sh(box, "create_app_stack", INSTALL_HOMEASSISTANT="false", **self.OFF)
+        assert r.returncode == 1 and compose.read_text() == old
+
+    @pytest.mark.parametrize("on", ["true", "false"])
+    def test_firewall_names_health_check_and_summary(self, box, on):
+        body = (
+            "platform_is_omv() { return 1; }; resolve_local_subnet() { :; }; LOCAL_SUBNET=192.0.2.0/24\n"
+            'ufw() { local IFS=" "; echo "ufw $*"; }; hostname() { echo 192.0.2.10; }\n'
+            'configure_firewall; echo "names=[$(stack_containers)]"; show_summary; configure_storage\n'
+        )
+        r = sh(box, body, INSTALL_FRIGATE=on, INSTALL_HOMEASSISTANT="true")
+        assert r.returncode == 0, r.stdout + r.stderr
+        names = "frigate homeassistant" if on == "true" else "homeassistant"
+        assert f"names=[{names}]" in r.stdout
+        assert ("to any port 8971" in r.stdout) is (on == "true")
+        assert ("Frigate NVR" in r.stdout) is (on == "true")
+        assert "port 8123" in r.stdout
+
+    def test_verify_does_not_wait_for_frigate(self, box):
+        body = "docker() { echo running; }; curl() { return 7; }; verify_stack && echo UP"
+        env = {"INSTALL_HOMEASSISTANT": "true", "VERIFY_TIMEOUT": "1", "VERIFY_POLL": "1"}
+        assert "UP" in sh(box, body, **env, **self.OFF).stdout
+        assert "UP" not in sh(box, body, **env).stdout
+
+    def test_it_is_saved_and_a_wrong_value_stops(self, box):
+        sh(box, "save_settings", **self.OFF)
+        assert "INSTALL_FRIGATE=false" in (box / "app" / "deploy.env").read_text()
+        r = sh(box, "preflight_checks", INSTALL_FRIGATE="maybe")
+        assert r.returncode == 1 and "Testing internet" not in r.stdout
+
+
+@pytest.mark.parametrize("asked,policy", [("", ""), ("missing", "--policy missing ")])
+def test_which_images_are_pulled(box, asked, policy):
+    env = {"PULL_IMAGES": asked} if asked else {}
+    stub = (
+        'systemctl() { :; }; docker() { local IFS=" "; [[ "$*" != *--services ]] || printf "frigate\\ntelegram-bot\\n"; '
+        'echo "docker $*" >> "$STUB_LOG"; }; mkdir -p "$APP_DIR"; start_services'
+    )
+    assert sh(box, stub, **env).returncode == 0
+    assert f"docker compose pull {policy}frigate\n" in (box / "log").read_text()

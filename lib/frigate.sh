@@ -274,6 +274,14 @@ frigate_labelmap() {
     fi
 }
 
+# A string for config.yml: quoted for YAML, braces doubled because Frigate reads {NAME} as a variable
+frigate_yaml_string() {
+    local s="$1" q="'"
+    s="${s//"{"/"{{"}"
+    s="${s//"}"/"}}"}"
+    printf "'%s'" "${s//$q/$q$q}"
+}
+
 # frigate_apply_settings IN OUT: write IN with the settings applied to OUT. Returns 0 when OUT is
 # complete (FRIGATE_SETTINGS_CHANGED says what changed, empty when nothing did), 1 when it could
 # not be made (a warning says why).
@@ -292,6 +300,14 @@ frigate_apply_settings() {
         --record-days "$RECORD_DAYS_ACTIVE" --alert-days "$ALERT_DAYS_ACTIVE"
     )
     [[ -z "$labelmap" ]] || args+=(--labelmap "$labelmap")
+    # The broker's login, by environment (never an argument). Accounts from host/mqtt-user.sh are
+    # somebody's own choice for Frigate and stay.
+    local -x EDGE_MQTT_USER="" EDGE_MQTT_PASS="" EDGE_MQTT_OTHERS=""
+    if [[ "${INSTALL_MQTT:-false}" == "true" && -n "${MQTT_PASS:-}" ]]; then
+        EDGE_MQTT_USER="$MQTT_USER"
+        EDGE_MQTT_PASS="$MQTT_PASS"
+        EDGE_MQTT_OTHERS=$(cut -d: -f1 "$APP_DIR/mqtt-users" 2> /dev/null) || EDGE_MQTT_OTHERS=""
+    fi
     output=$(python3 "$tool" "${args[@]}" 2>&1) || rc=$?
     [[ -z "$labelmap" ]] || rm -f "$labelmap"
     while IFS= read -r line; do

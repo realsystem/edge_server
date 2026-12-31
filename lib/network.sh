@@ -78,21 +78,29 @@ configure_pxe_firewall() {
     ufw allow in on "$dev" to any port "$PXE_HTTP_PORT" proto tcp comment 'Network boot'
 }
 
-# FIREWALL_ALLOW. Runs between the reset and the enable of UFW, so a bad entry only warns.
-configure_extra_firewall() {
-    local entry
+# One FIREWALL_ALLOW entry, ADDRESS:PORT[/tcp|/udp], into FW_ADDRESS, FW_PORT and FW_PROTO
+parse_firewall_entry() {
     local octet='(25[0-5]|2[0-4][0-9]|1[0-9][0-9]|[1-9]?[0-9])'
     local re="^(($octet\\.){3}$octet(/(3[0-2]|[12]?[0-9]))?):([1-9][0-9]{0,4})(/(tcp|udp))?\$"
+    [[ "$1" =~ $re ]] && ((BASH_REMATCH[7] <= 65535)) || return 1
+    FW_ADDRESS="${BASH_REMATCH[1]}"
+    FW_PORT="${BASH_REMATCH[7]}"
+    FW_PROTO="${BASH_REMATCH[9]:-tcp}"
+}
+
+# FIREWALL_ALLOW. Runs between the reset and the enable of UFW, so a bad entry only warns.
+# (Ports that Docker publishes bypass UFW: install_docker_firewall_helper opens and closes those.)
+configure_extra_firewall() {
+    local entry
     local -a entries
     # The deploy script's own IFS has no space
     IFS=' ' read -ra entries <<< "${FIREWALL_ALLOW//$'\n'/ }"
     for entry in "${entries[@]}"; do
-        if [[ ! "$entry" =~ $re ]] || ((BASH_REMATCH[7] > 65535)); then
+        if ! parse_firewall_entry "$entry"; then
             warn "FIREWALL_ALLOW: '$entry' is not ADDRESS:PORT[/tcp|/udp] - skipped"
             continue
         fi
-        ufw allow from "${BASH_REMATCH[1]}" to any port "${BASH_REMATCH[7]}" \
-            proto "${BASH_REMATCH[9]:-tcp}" comment 'FIREWALL_ALLOW' \
+        ufw allow from "$FW_ADDRESS" to any port "$FW_PORT" proto "$FW_PROTO" comment 'FIREWALL_ALLOW' \
             || warn "FIREWALL_ALLOW: ufw refused '$entry'"
     done
 }
@@ -100,7 +108,10 @@ configure_extra_firewall() {
 configure_firewall() {
     if platform_is_omv; then
         warn "OpenMediaVault: UFW is not set up (it can conflict with OMV's firewall settings)"
-        warn "Frigate's web UI (port 8971, with login) is open to every network this machine is on: restrict it in OMV (Network > Firewall) if needed"
+        [[ -z "${FIREWALL_ALLOW//[[:space:]]/}" ]] \
+            || error "FIREWALL_ALLOW has NO effect on OpenMediaVault, nothing is opened or restricted: $FIREWALL_ALLOW. Set these rules in OMV (Network > Firewall)"
+        [[ "$INSTALL_FRIGATE" == "false" ]] \
+            || warn "Frigate's web UI (port 8971, with login) is open to every network this machine is on: restrict it in OMV (Network > Firewall) if needed"
         return 0
     fi
     resolve_local_subnet
@@ -123,7 +134,9 @@ configure_firewall() {
 
     # Allow services from local subnet only. (Docker publishes its ports around
     # UFW; edge-docker-firewall applies the same rule to them, see install_host_helpers.)
-    ufw allow from "$LOCAL_SUBNET" to any port 8971 proto tcp comment 'Frigate'
+    if [[ "$INSTALL_FRIGATE" != "false" ]]; then
+        ufw allow from "$LOCAL_SUBNET" to any port 8971 proto tcp comment 'Frigate'
+    fi
     if [[ "$INSTALL_MQTT" == "true" ]]; then
         ufw allow from "$LOCAL_SUBNET" to any port 1883 proto tcp comment 'MQTT'
     fi

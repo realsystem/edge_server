@@ -12,13 +12,17 @@
 # when the bot drops bot-requests/redeploy. Needs the source checkout.
 install_auto_redeploy() {
     local dir="$SYSTEMD_DIR"
-    if [[ "$TELEGRAM_REBOOT_ENABLED" != "true" ]]; then
+    if [[ "$TELEGRAM_REBOOT_ENABLED" != "true" || "$REDEPLOY_ENABLED" == "false" ]]; then
+        local why="no REBOOT_TOTP_SECRET"
+        [[ "$REDEPLOY_ENABLED" != "false" ]] || why="REDEPLOY_ENABLED=false"
         if [[ -f "$dir/edge-redeploy.path" || -f "$dir/edge-redeploy.service" ]]; then
             systemctl disable --now edge-redeploy.path &> /dev/null || true
             rm -f "$dir/edge-redeploy.path" "$dir/edge-redeploy.service"
             systemctl daemon-reload
-            info "Removed the redeploy watcher (no REBOOT_TOTP_SECRET)"
+            info "Removed the redeploy watcher ($why)"
         fi
+        # a request nobody will answer would act the day the watcher comes back
+        rm -f "$APP_DIR/bot-requests/redeploy"
         return 0
     fi
     if ! ensure_source_checkout; then
@@ -147,7 +151,7 @@ backup_for_redeploy() {
     ls -1t "$dir"/redeploy-*.tgz 2> /dev/null | tail -n +6 | xargs -r rm -f
 }
 
-# True once every container runs and Frigate answers, false after VERIFY_TIMEOUT seconds
+# True once every container runs and Frigate (if installed) answers, false after VERIFY_TIMEOUT seconds
 verify_stack() {
     local -a names
     local name ok deadline=$((SECONDS + VERIFY_TIMEOUT))
@@ -157,6 +161,7 @@ verify_stack() {
         for name in "${names[@]}"; do
             [[ "$(docker inspect -f '{{.State.Status}}' "$name" 2> /dev/null)" == "running" ]] || ok=false
         done
+        [[ "$ok" != "true" || "$INSTALL_FRIGATE" != "false" ]] || return 0
         if [[ "$ok" == "true" ]] && curl -fs -m 5 http://127.0.0.1:5000/api/version > /dev/null 2>&1; then
             return 0
         fi
@@ -177,6 +182,10 @@ take_redeploy_lock() {
 # Phase 1: fetch, gate, back up, then hand over to the freshly fetched script
 auto_update() {
     local prev new state tag
+    if [[ "$REDEPLOY_ENABLED" == "false" ]]; then
+        write_redeploy_result refused "" "" "updates of this server are managed elsewhere"
+        fatal "REDEPLOY_ENABLED=false: the version of this server is managed elsewhere (REDEPLOY_ENABLED=true overrides it for this run)"
+    fi
     if ! take_redeploy_lock; then
         write_redeploy_result refused "" "" "another deploy is already running"
         fatal "Another deploy is running"

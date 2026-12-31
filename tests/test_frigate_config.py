@@ -341,3 +341,45 @@ class TestCommandLine:
         cfg.write_text(CAMERAS)
         assert fc.main(["--config", str(cfg), *self.ARGS]) == 1
         assert cfg.read_text() == CAMERAS
+
+
+class TestMqttLogin:
+    OWN = "mqtt:\n  enabled: true\n  host: mosquitto  # ours\n  user: old\n  password: old\n\n"
+
+    def login(self, mqtt, **kw):
+        kw = {"mqtt_user": "lab", "mqtt_pass": "n{w'1", **kw}
+        before, _ = apply(mqtt + CAMERAS)
+        after, changed = apply(before, **kw)
+        return yaml.safe_load(after), after, changed
+
+    def test_the_deploys_own_broker(self):
+        data, text, changed = self.login(self.OWN)
+        assert changed == ["mqtt login"] and "# ours" in text
+        assert data["mqtt"]["user"] == "lab" and data["mqtt"]["password"] == "n{{w'1"
+        assert data["cameras"] == yaml.safe_load(CAMERAS)["cameras"]
+        assert apply(text, mqtt_user="lab", mqtt_pass="n{w'1")[1] == []
+
+    def test_switched_off_by_the_deploy_comes_back(self):
+        data, _, changed = self.login(f"mqtt:\n  enabled: false  {fc.MQTT_OFF_MARK}\n\n")
+        assert changed == ["mqtt login"]
+        assert data["mqtt"] == {
+            "enabled": True,
+            "host": "mosquitto",
+            "user": "lab",
+            "password": "n{{w'1",
+        }
+
+    @pytest.mark.parametrize(
+        "mqtt,kw",
+        [
+            ("mqtt:\n  enabled: false\n\n", {}),
+            ("mqtt:\n  host: 192.0.2.9\n  user: a\n  password: b\n\n", {}),
+            ("mqtt: {host: mosquitto, user: a, password: b}\n\n", {}),
+            ("mqtt:\n  host: mosquitto\n  user: a\n  password: '{FRIGATE_MQTT_PASSWORD}'\n\n", {}),
+            (OWN, {"mqtt_others": ("old",)}),
+            (OWN, {"mqtt_pass": ""}),
+            ("", {}),
+        ],
+    )
+    def test_everything_else_is_left_alone(self, mqtt, kw):
+        assert self.login(mqtt, **kw)[2] == []

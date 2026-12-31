@@ -231,11 +231,16 @@ broker with `INSTALL_HOMEASSISTANT=true` / `INSTALL_MQTT=true` (environment, or
 their containers but keeps `ha-config/` and `mosquitto/`, so they can be
 switched back on later.
 
+`INSTALL_FRIGATE=false` leaves Frigate out, for a server that only runs Home Assistant, the broker or the Telegram bot.
+On a server that has Frigate it removes the container and keeps its configuration and the recordings. The setting is saved for
+`--auto`; like the others it must be given again on a manual run.
+
 #### Home Assistant and MQTT options
 
 | Setting | Default | |
 |---|---|---|
 | `HOMEASSISTANT_IMAGE` | `ghcr.io/home-assistant/home-assistant:stable` | Every deploy pulls the image, so `:stable` may upgrade Home Assistant. Name a version (`...:2026.11.3`) to decide that yourself. |
+| `PULL_IMAGES` | `always` | `missing` downloads only images that are not on the server yet, so a deploy never upgrades, and restarts, a container by the way. |
 | `HOMEASSISTANT_NETWORK` | `bridge` | `host` puts Home Assistant on the server's own network, which device discovery (mDNS, broadcasts) needs. The MQTT broker's address is then `127.0.0.1` instead of `mosquitto`. |
 | `HOMEASSISTANT_DEVICES` | | Devices Home Assistant uses, space-separated, for example a Zigbee stick: `/dev/serial/by-id/usb-...`. The container (privileged, as always) then gets the server's `/dev`, so the path is the same inside. One that is not plugged in at deploy time gives a warning. |
 
@@ -265,7 +270,17 @@ it is saved, and every later deploy applies it again, also a plain `sudo ./deplo
 sudo FIREWALL_ALLOW="192.0.2.7:8443 192.0.2.0/24:9100/tcp" ./deploy-edge-server.sh --auto-apply
 ```
 
-An entry that is not valid is skipped with a warning.
+An entry that is not valid is skipped with a warning. A port that Docker publishes (Frigate's 8971, the broker's 1883) bypasses
+UFW, so the same list also goes into Docker's own chain:
+
+- For this project's own ports an entry adds to the local network: `198.51.100.7:1883` lets a client outside it reach the broker.
+- For a port that another container on this machine publishes, **only the listed addresses reach it**, not the rest of the local
+  network or Tailscale, and nobody over IPv6. Name the port on the server's side (`8080` of `-p 8080:80`). The container may be started
+  before or after. A connection that is already open stays open. Without an entry such a port is open to the local network and Tailscale.
+
+A listed port of a program that is not in a container is closed over IPv6 too, also for Tailscale; over IPv4 Tailscale still reaches it.
+
+On OpenMediaVault the deploy sets no firewall rules, so the list has no effect there, and the deploy says so.
 
 ### Ubuntu or Debian, laptop or server
 
@@ -595,6 +610,10 @@ Things to know:
 - A redeploy re-applies the firewall, which briefly resets UFW. Do not run it over an
   SSH session you cannot afford to lose; use Tailscale or the bot.
 - Watch it: `journalctl -u edge-redeploy.service` and `/var/log/edge-server-deploy.log`.
+- **`REDEPLOY_ENABLED=false`** is for a server whose version another tool decides (the [Ansible
+  collection](ansible/collection/README.md) sets it). The watcher is removed, the bot answers that the server is managed
+  elsewhere, and `--auto` refuses. It is saved, also across a plain manual run; `REDEPLOY_ENABLED=true` takes the server back.
+  `/reboot`, `/restart` and `/logs` still work.
 
 #### Restart a container and read its log (`/restart`, `/logs`)
 
@@ -679,6 +698,12 @@ sudo ./collect-diagnostics.sh        # about 25 seconds; writes edge-diagnostics
 
 Camera and other passwords are removed from the report, but it lists private IPs
 and your config, so read it before sharing.
+
+### Many machines, one inventory (Ansible)
+
+[`ansible/collection`](ansible/collection/README.md) wraps this deploy script in roles, one each for
+Frigate, Home Assistant, the MQTT broker, the Telegram bot and the host. Version, settings and access list come from an inventory, the
+script runs only when something changed, and the result is checked from the outside.
 
 ### Updating an existing server
 
@@ -1189,6 +1214,8 @@ GitHub-hosted runners and GitHub's own actions (no external services):
 | Shell lint & tests | `bash -n`, ShellCheck on every script, `tests/test-scripts.sh` |
 | Docker Compose | `docker compose config` for every compose file |
 | Integration | starts the lite stack and checks Mosquitto + Frigate |
+| Ansible collection lint | yamllint, ansible-lint (production profile), syntax check, build |
+| Ansible collection on a real machine | `ansible/tests/converge.sh` makes the runner an edge server: install, second run without a change, a firewall rule removed, a forgotten role refused, verify |
 
 Coverage is shown in each run's job summary and the HTML report is attached
 as the `coverage-core` artifact.

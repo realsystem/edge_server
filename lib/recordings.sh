@@ -29,6 +29,7 @@ recordings_restore_old_stack() {
 migrate_recordings() {
     local old new want="${STORAGE_MIGRATE:-}" size_kb avail_kb probe
 
+    [[ "${INSTALL_FRIGATE:-true}" != "false" ]] || return 0
     old=$(current_recordings_dir)
     old="${old%/}"
     new="${STORAGE_MOUNT%/}/frigate"
@@ -116,6 +117,9 @@ share_recordings() {
             return 0
             ;;
     esac
+    if [[ "${INSTALL_FRIGATE:-true}" == "false" ]]; then
+        return 0
+    fi
     if ! platform_is_omv; then
         info "FRIGATE_SHARE skipped: it publishes through OpenMediaVault, which is not on this machine"
         return 0

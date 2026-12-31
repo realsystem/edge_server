@@ -104,7 +104,12 @@ install_tailscale() {
     # Authenticate if key provided
     if [[ -n "$TAILSCALE_AUTH_KEY" ]]; then
         info "Authenticating Tailscale..."
-        tailscale up --authkey="$TAILSCALE_AUTH_KEY" --accept-routes --accept-dns=false || true
+        # from a file: an argument would show the key in the process list
+        local key_file
+        key_file=$(umask 077 && mktemp)
+        printf '%s\n' "$TAILSCALE_AUTH_KEY" > "$key_file"
+        tailscale up --authkey="file:$key_file" --accept-routes --accept-dns=false || true
+        rm -f "$key_file"
     else
         warn "Tailscale installed but not authenticated. Run: sudo tailscale up"
     fi
