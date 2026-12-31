@@ -78,6 +78,25 @@ configure_pxe_firewall() {
     ufw allow in on "$dev" to any port "$PXE_HTTP_PORT" proto tcp comment 'Network boot'
 }
 
+# FIREWALL_ALLOW. Runs between the reset and the enable of UFW, so a bad entry only warns.
+configure_extra_firewall() {
+    local entry
+    local octet='(25[0-5]|2[0-4][0-9]|1[0-9][0-9]|[1-9]?[0-9])'
+    local re="^(($octet\\.){3}$octet(/(3[0-2]|[12]?[0-9]))?):([1-9][0-9]{0,4})(/(tcp|udp))?\$"
+    local -a entries
+    # The deploy script's own IFS has no space
+    IFS=' ' read -ra entries <<< "${FIREWALL_ALLOW//$'\n'/ }"
+    for entry in "${entries[@]}"; do
+        if [[ ! "$entry" =~ $re ]] || ((BASH_REMATCH[7] > 65535)); then
+            warn "FIREWALL_ALLOW: '$entry' is not ADDRESS:PORT[/tcp|/udp] - skipped"
+            continue
+        fi
+        ufw allow from "${BASH_REMATCH[1]}" to any port "${BASH_REMATCH[7]}" \
+            proto "${BASH_REMATCH[9]:-tcp}" comment 'FIREWALL_ALLOW' \
+            || warn "FIREWALL_ALLOW: ufw refused '$entry'"
+    done
+}
+
 configure_firewall() {
     if platform_is_omv; then
         warn "OpenMediaVault: UFW is not set up (it can conflict with OMV's firewall settings)"
@@ -118,6 +137,7 @@ configure_firewall() {
     if [[ "$PXE_FIREWALL" == "true" ]]; then
         configure_pxe_firewall "$pxe_dev"
     fi
+    configure_extra_firewall
 
     # Allow Tailscale interface
     ufw allow in on tailscale0 comment 'Tailscale'
