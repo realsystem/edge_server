@@ -5,6 +5,7 @@ from __future__ import annotations
 import importlib.util
 import json
 import logging
+import socket
 import sys
 import urllib.error
 import urllib.request
@@ -628,6 +629,20 @@ class TestOverHttp:
         _, ports = pair
         status, _ = self.post(ports["b"], b"x" * (cp.MAX_BODY + 10))
         assert status == 413
+
+    @pytest.mark.parametrize("length", ["-1", "-99999999", "1e3", "abc", "+5", "٣"])
+    def test_a_bad_length_is_refused_without_reading(self, pair, length):
+        """rfile.read(-1) would read, unsigned and without a limit, until the sender stops."""
+        _, ports = pair
+        with socket.create_connection(("127.0.0.1", ports["b"]), timeout=3) as s:
+            s.sendall(b"POST /v1/message HTTP/1.1\r\nHost: x\r\nContent-Length: ")
+            s.sendall(length.encode() + b"\r\n\r\n" + b"x" * 1000)
+            assert s.recv(100).split()[1] == b"400"  # answered although we keep the line open
+
+    def test_deeply_nested_json_is_malformed(self, pair):
+        _, ports = pair
+        status, body = self.post(ports["b"], b"[" * 60000)
+        assert status == 400 and json.loads(body) == {"error": "malformed"}
 
     def test_a_dead_peer_does_not_hang_or_crash(self, pair):
         planes, _ = pair
