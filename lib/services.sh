@@ -352,6 +352,29 @@ recent_restarts() {
     return 0
 }
 
+# chrony's network hook marks every time server offline when the cable comes back before DHCP has answered, and a
+# port with a fixed second address gets no second event: the clock would then stay alone until the next restart.
+if command -v chronyc > /dev/null && [[ -n "$(ip route show default 2>/dev/null)" ]]; then
+    activity=$(chronyc -n activity 2>/dev/null || true)
+    if grep -q '^0 sources online' <<< "$activity" && grep -qE '^[1-9][0-9]* sources? offline' <<< "$activity"; then
+        if chronyc online > /dev/null 2>&1; then
+            log "The clock had no time server although the network is up - switched them on again"
+        else
+            log "The clock has no time server and chronyc could not switch them on"
+        fi
+    fi
+fi
+
+# A recordings disk with "nofail" that does not come up: the server starts without it and Frigate records onto the
+# system disk. The bot reads this file (watch_storage).
+missing="${EDGE_HEALTH_STATUS:-$COMPOSE_DIR/bot-status}/storage-missing"
+if findmnt --fstab -n "$STORAGE_MOUNT" > /dev/null 2>&1 && ! mountpoint -q "$STORAGE_MOUNT"; then
+    log "WARNING: $STORAGE_MOUNT is not mounted, recordings go to the system disk"
+    [[ ! -d "${missing%/*}" ]] || echo "$STORAGE_MOUNT" > "$missing"
+else
+    rm -f "$missing"
+fi
+
 cd "$COMPOSE_DIR"
 
 # Check each container that is part of this deployment
