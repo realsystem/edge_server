@@ -97,3 +97,55 @@ def test_a_damaged_state_file_does_not_stop_the_check(env):
     (env["tmp"] / "restarts").write_bytes(b"\x00garbage\nnot-a-number\n")
     assert run(env).returncode == 0
     assert ups(env) == 1
+
+
+OFFLINE = "200 OK\n0 sources online\n5 sources offline\n0 sources with unknown address"
+
+
+def clock_env(e, activity: str, route: str = "default via 192.0.2.1 dev eth0") -> Path:
+    """Stubs for chronyc and ip; returns the log of what chronyc was asked to change."""
+    bin_dir, calls = e["tmp"] / "bin", e["tmp"] / "chronyc.log"
+    (bin_dir / "chronyc").write_text(
+        f"""#!/bin/sh\ncase "$*" in *activity*) printf '%s\\n' '{activity}';; """
+        f"""*) echo "$*" >> '{calls}'; exit "${{STUB_ONLINE_RC:-0}}";; esac\n"""
+    )
+    (bin_dir / "ip").write_text(f"#!/bin/sh\nprintf '%s' '{route}'\n")
+    for name in ("chronyc", "ip"):
+        (bin_dir / name).chmod(0o755)
+    return calls
+
+
+def test_time_servers_left_offline_are_switched_on_again(env):
+    calls = clock_env(env, OFFLINE)
+    assert run(env, STUB_STATUS="running").returncode == 0
+    assert calls.read_text() == "online\n"
+    log = (env["tmp"] / "health.log").read_text()
+    assert "switched them on again" in log and "Health check passed" in log
+
+
+def test_the_clock_is_repaired_even_when_a_container_is_down(env):
+    calls = clock_env(env, OFFLINE)
+    run(env)
+    assert calls.exists() and ups(env) == 1
+
+
+@pytest.mark.parametrize(
+    ("activity", "route"),
+    [
+        (OFFLINE.replace("0 sources online\n5", "5 sources online\n0"), "default via 192.0.2.1"),
+        (OFFLINE.replace("0 sources online\n5", "1 sources online\n4"), "default via 192.0.2.1"),
+        (OFFLINE, ""),  # no network: chrony is right
+        ("506 Cannot talk to daemon", "default via 192.0.2.1"),
+    ],
+)
+def test_a_working_clock_is_left_alone(env, activity, route):
+    calls = clock_env(env, activity, route)
+    assert run(env, STUB_STATUS="running").returncode == 0
+    assert not calls.exists()
+
+
+def test_a_failed_clock_repair_does_not_stop_the_check(env):
+    clock_env(env, OFFLINE)
+    assert run(env, STUB_STATUS="running", STUB_ONLINE_RC="1").returncode == 0
+    log = (env["tmp"] / "health.log").read_text()
+    assert "could not switch them on" in log and "Health check passed" in log

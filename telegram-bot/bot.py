@@ -1097,6 +1097,7 @@ class Incident:
     strikes: int = 0
     alerted: bool = False
     last_alert: float = 0.0
+    level: float = 0.0  # how bad it was in the last message, for things that can get worse
 
 
 def no_video_message(names: list[str], reminder: bool = False, node: str | None = None) -> str:
@@ -1524,8 +1525,11 @@ class Bot:
         problem: str | None,
         now: float,
         confirm: int | None = None,
+        level: float = 0.0,
     ) -> str | None:
-        """Advance one watched thing. Returns "alert", "reminder", "recovered" or None."""
+        """Advance one watched thing. Returns "alert", "reminder", "recovered" or None.
+
+        ``level``: how bad it is. Clearly worse than in the last message: the reminder comes now."""
         needed = self.cfg.alert_confirm if confirm is None else confirm
         incident = self._incidents.get(key)
         if problem is None:
@@ -1538,11 +1542,13 @@ class Bot:
         incident.strikes += 1
         if incident.strikes < needed:
             return None
-        if incident.alerted and now - incident.last_alert < self.cfg.alert_repeat:
+        worse = level >= max(incident.level * 1.5, incident.level + 5)
+        if incident.alerted and not worse and now - incident.last_alert < self.cfg.alert_repeat:
             return None
         event = "reminder" if incident.alerted else "alert"
         incident.alerted = True
         incident.last_alert = now
+        incident.level = level
         return event
 
     def judge(
@@ -1554,8 +1560,9 @@ class Bot:
         confirm: int | None = None,
         details: Sequence[str] = (),
         next_step: str | None = None,
+        level: float = 0.0,
     ) -> str | None:
-        event = self.step(key, label, problem, now, confirm)
+        event = self.step(key, label, problem, now, confirm, level)
         if event == "recovered":
             return layout.recovery(self.cfg.node, label)
         if event and problem:
@@ -1760,9 +1767,12 @@ class Bot:
             if found:
                 problem = (
                     f"Disk {title}: " + "; ".join(found) + ". Plan a replacement and keep "
-                    "a copy of the config (.cam, .telegram, frigate/config.yml)."
+                    "a copy of the config (.telegram, frigate/config.yml) on another disk."
                 )
-            messages.append(self.judge(f"smart:{device}", f"Disk {title}", problem, now, 1))
+            bad = sum(disk.get(k) or 0 for k in ("reallocated", "pending", "media_errors"))
+            messages.append(
+                self.judge(f"smart:{device}", f"Disk {title}", problem, now, 1, level=bad)
+            )
         return [m for m in messages if m]
 
     def watch_farm(self, now: float) -> list[str]:

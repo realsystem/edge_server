@@ -1164,6 +1164,19 @@ class TestWatchDiskHealth:
         (message,) = watcher.watch_messages(T0)
         assert "FAILED" in message and "8 reallocated, 2 pending" in message
 
+    def test_growing_bad_sectors_do_not_wait_for_the_reminder(self, watcher):
+        watcher.cfg.alert_repeat = 168 * 3600
+        write_disks(watcher, [{**GOOD_DISK, "pending": 117}])
+        assert len(watcher.watch_messages(T0)) == 1
+        write_disks(watcher, [{**GOOD_DISK, "pending": 130}])  # a little more: no new message
+        assert watcher.watch_messages(T0 + 300) == []
+        write_disks(watcher, [{**GOOD_DISK, "pending": 299}])
+        (message,) = watcher.watch_messages(T0 + 600)
+        assert "299 pending" in message
+        assert watcher.watch_messages(T0 + 900) == []
+        write_disks(watcher, [{**GOOD_DISK, "pending": 3}])  # fewer is not worse
+        assert watcher.watch_messages(T0 + 1200) == []
+
     def test_wear_level_is_configurable_and_can_be_off(self, watcher):
         write_disks(watcher, [{**GOOD_DISK, "wear_used": 60}])
         assert watcher.watch_messages(T0) == []
