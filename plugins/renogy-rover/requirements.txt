@@ -1,4 +1,4 @@
 click>=8.0
-pyyaml>=6.0
+pyyaml>=6.0.5
 bleak>=0.21
 paho-mqtt>=2.0

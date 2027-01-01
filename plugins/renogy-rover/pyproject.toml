@@ -5,7 +5,7 @@ description = "Read data from Renogy Rover MPPT via BLE (BT-2 module)"
 requires-python = ">=3.10"
 dependencies = [
     "click>=8.0",
-    "pyyaml>=6.0",
+    "pyyaml>=6.0.5",
     "bleak>=0.21",
 ]
 
