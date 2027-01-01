@@ -1,7 +1,7 @@
 # Telegram bot for the edge server. Only OS tools are installed here: the bot
 # is standard-library Python and is mounted from ./telegram-bot at run time, so
 # updating bot.py needs a restart, not a rebuild.
-FROM python:3.12-slim
+FROM python:3.15-slim
 
 # Tools used by collect-diagnostics.sh (/diag); tzdata for BOT_TIMEZONE
 RUN apt-get update \
