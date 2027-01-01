@@ -96,11 +96,13 @@ write_redeploy_result() {
     to=${to//[^0-9a-f]/}
     tag=${tag//[^0-9.v]/}
     detail=${detail//[^[:alnum:] .,:;()_\/-]/ }
-    tmp=$(mktemp "$dir/.redeploy-result.XXXXXX")
+    # The bot's container can write to $dir. So the file is made outside, where it cannot swap in a
+    # link, and -T replaces whatever has the final name instead of moving into a folder behind it.
+    tmp=$(mktemp "$APP_DIR/.redeploy-result.XXXXXX")
     printf '{"status": "%s", "from": "%s", "to": "%s", "tag": "%s", "detail": "%s", "at": %s}\n' \
         "$status" "$from" "$to" "$tag" "$detail" "$(date +%s)" > "$tmp"
     chmod 644 "$tmp"
-    mv "$tmp" "$dir/redeploy-result"
+    mv -fT "$tmp" "$dir/redeploy-result" || rm -f "$tmp"
 }
 
 # State of the GitHub check runs of a commit: success, pending, failure, none or unreachable

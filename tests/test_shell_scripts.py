@@ -2380,6 +2380,24 @@ class TestAutoRedeploy:
         assert result["at"] > 1_700_000_000
         assert not list((world.app / "bot-requests").glob(".redeploy-result.*"))
 
+    def test_result_never_goes_where_the_bot_points_it(self, world, tmp_path):
+        """The bot's container can write to bot-requests/: a link there must not redirect root."""
+        box, target, folder = world.app / "bot-requests", tmp_path / "target", tmp_path / "folder"
+        target.write_text("untouched")
+        folder.mkdir()
+        for planted in (target, folder):
+            (box / "redeploy-result").unlink(missing_ok=True)
+            (box / "redeploy-result").symlink_to(planted)
+            assert self.run(world, "write_redeploy_result ok a b ''").returncode == 0
+            assert not (box / "redeploy-result").is_symlink()
+            assert world.result()["status"] == "ok"
+        assert target.read_text() == "untouched" and not list(folder.iterdir())
+        # nothing is ever written under a name inside the box that the bot could swap in between
+        names = tmp_path / "names"
+        spy = f'mktemp() {{ echo "$1" >> "{names}"; command mktemp "$@"; }}; '
+        assert self.run(world, spy + "write_redeploy_result ok a b ''").returncode == 0
+        assert names.read_text() and "bot-requests" not in names.read_text()
+
     def test_no_result_without_the_drop_box(self, world):
         (world.app / "bot-requests").rmdir()
         assert self.run(world, "write_redeploy_result ok a b ''").returncode == 0

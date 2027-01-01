@@ -379,7 +379,7 @@ class ControlPlane:
                 raise Reject("too large")
             try:
                 message = json.loads(raw)
-            except ValueError:
+            except (ValueError, RecursionError):  # RecursionError: thousands of nested brackets
                 raise Reject("malformed") from None
             if core.is_envelope(message):
                 return self._receive_envelope(message, now)
@@ -800,7 +800,12 @@ class ControlPlane:
                 pass
 
             def do_POST(self) -> None:  # noqa: N802
-                length = int(self.headers.get("Content-Length") or 0)
+                # Nobody has proved who they are yet: a negative length would read without a limit
+                text = self.headers.get("Content-Length") or "0"
+                if not (text.isascii() and text.isdigit()):
+                    self.send_error(400)  # closes the connection
+                    return
+                length = int(text[:20])
                 if self.path != "/v1/message" or length > MAX_BODY:
                     self.send_response(404 if self.path != "/v1/message" else 413)
                     self.end_headers()
