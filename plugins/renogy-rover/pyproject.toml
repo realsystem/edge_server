@@ -10,8 +10,8 @@ dependencies = [
 ]
 
 [project.optional-dependencies]
-mqtt = ["paho-mqtt>=2.0"]
-dev = ["pytest", "pytest-cov", "paho-mqtt>=2.0"]
+mqtt = ["paho-mqtt>=2.2.0"]
+dev = ["pytest", "pytest-cov", "paho-mqtt>=2.2.0"]
 
 [project.scripts]
 renogy-rover = "renogy_rover.cli:main"
