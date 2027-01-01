@@ -28,13 +28,15 @@ jobs:
     env:
       LAB_DIR: /tmp/autonomy-lab
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262  # v4.4.0
         with:
           path: edge_server
-      - uses: actions/checkout@v4
+          persist-credentials: false
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262  # v4.4.0
         with:
           repository: realsystem/autonomy
           path: autonomy
+          persist-credentials: false
       - name: Up with a mocked Telegram API (answers /status)
         run: edge_server/lab/lab.sh up --mock-telegram
       - name: A camera loses video, /status says so
@@ -83,13 +85,15 @@ jobs:
     env:
       LAB_DIR: /tmp/autonomy-lab
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262  # v4.4.0
         with:
           path: edge_server
-      - uses: actions/checkout@v4
+          persist-credentials: false
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262  # v4.4.0
         with:
           repository: realsystem/autonomy
           path: autonomy
+          persist-credentials: false
       - name: Up - an edge node and a Home Assistant add-on node, one mocked Telegram
         run: edge_server/lab/lab.sh up --mock-telegram --nodes
       - name: Each node's bot answers its own /status
@@ -153,13 +157,15 @@ jobs:
       LAB_DIR: /tmp/autonomy-lab
       LAB_FARM: "1" # turns on /farm and the farm alerts; the status file is written by hand below
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262  # v4.4.0
         with:
           path: edge_server
-      - uses: actions/checkout@v4
+          persist-credentials: false
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262  # v4.4.0
         with:
           repository: realsystem/autonomy
           path: autonomy
+          persist-credentials: false
       - name: Up with a mocked Telegram API
         run: edge_server/lab/lab.sh up --mock-telegram
       - name: /farm shows the Field Station status file, and the alerts follow it
