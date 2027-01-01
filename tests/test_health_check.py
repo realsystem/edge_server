@@ -149,3 +149,32 @@ def test_a_failed_clock_repair_does_not_stop_the_check(env):
     assert run(env, STUB_STATUS="running", STUB_ONLINE_RC="1").returncode == 0
     log = (env["tmp"] / "health.log").read_text()
     assert "could not switch them on" in log and "Health check passed" in log
+
+
+@pytest.mark.parametrize(
+    ("in_fstab", "mounted", "reported"),
+    [(True, False, True), (True, True, False), (False, False, False)],
+)
+def test_a_missing_recordings_disk_is_reported(env, in_fstab, mounted, reported):
+    status, bin_dir = env["app"] / "bot-status", env["tmp"] / "bin"
+    status.mkdir()
+    flag = status / "storage-missing"
+    flag.write_text("old")
+    for name, ok in (("findmnt", in_fstab), ("mountpoint", mounted)):
+        (bin_dir / name).write_text(f"#!/bin/sh\nexit {0 if ok else 1}\n")
+        (bin_dir / name).chmod(0o755)
+    assert run(env, STUB_STATUS="running").returncode == 0
+    assert flag.exists() == reported
+    assert ("is not mounted" in (env["tmp"] / "health.log").read_text()) == reported
+    if reported:
+        assert flag.read_text().strip() == str(env["app"] / "no-storage")
+
+
+def test_the_disk_is_reported_even_when_the_stack_is_restarted(env):
+    bin_dir = env["tmp"] / "bin"
+    (env["app"] / "bot-status").mkdir()
+    for name, rc in (("findmnt", 0), ("mountpoint", 1)):
+        (bin_dir / name).write_text(f"#!/bin/sh\nexit {rc}\n")
+        (bin_dir / name).chmod(0o755)
+    run(env)
+    assert (env["app"] / "bot-status/storage-missing").exists() and ups(env) == 1

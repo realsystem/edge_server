@@ -1202,6 +1202,17 @@ class TestWatchDiskHealth:
         (message,) = watcher.watch_messages(T0)
         assert "unreadable" in message
 
+    def test_missing_recordings_disk_is_reported_and_recovers(self, watcher):
+        flag = watcher.cfg.status_dir / "storage-missing"
+        assert watcher.watch_messages(T0) == []
+        flag.write_text("/mnt/storage\n")
+        (message,) = watcher.watch_messages(T0 + 60)
+        assert "(/mnt/storage) is not mounted" in message and "restart Frigate" in message
+        assert watcher.watch_messages(T0 + 120) == []
+        flag.unlink()
+        (message,) = watcher.watch_messages(T0 + 180)
+        assert "Recordings disk" in message and "Back to normal" in message
+
     def test_disk_problems_helper(self):
         assert bot.disk_problems(GOOD_DISK, 80) == []
         assert bot.disk_problems({"wear_used": None, "media_errors": 3}, 80) == ["3 media errors"]

@@ -1775,6 +1775,28 @@ class Bot:
             )
         return [m for m in messages if m]
 
+    def watch_storage(self, now: float) -> list[str]:
+        """The health check on the host leaves this file while the recordings disk is not mounted."""
+        try:
+            mount = (self.cfg.status_dir / "storage-missing").read_text().strip()[:100]
+        except (OSError, ValueError):
+            mount = ""
+        problem = None
+        if mount:
+            problem = (
+                f"The disk for recordings ({mount}) is not mounted: new recordings go to the system "
+                "disk and will fill it."
+            )
+        message = self.judge(
+            "storage:mount",
+            "Recordings disk",
+            problem,
+            now,
+            1,
+            next_step="Check the disk and its cable, mount it, then restart Frigate.",
+        )
+        return [message] if message else []
+
     def watch_farm(self, now: float) -> list[str]:
         """The Field Station cell (Autonomy M10): is it reporting, and are the readings you
         chose to watch (FARM_ALERTS) inside their limits. Reads only the cell's status file."""
@@ -1820,6 +1842,7 @@ class Bot:
             self.watch_cpu,
             self.watch_memory,
             self.watch_disk_health,
+            self.watch_storage,
         ]
         if self.cfg.processor_url:
             checks.append(self.watch_processor)
