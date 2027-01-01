@@ -3,7 +3,7 @@
 # (Bookworm ships libgpiod 1.6 and Trixie 2.x; the daemon supports both.)
 PyYAML>=6.0
 aiohttp>=3.9
-paho-mqtt>=1.6        # 1.x and 2.x both work
+paho-mqtt>=2.2.0        # 1.x and 2.x both work
 # gpiod>=1.5           # libgpiod python bindings; apt package preferred on the Pi
 # Tests only:
 # pytest
