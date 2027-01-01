@@ -1,0 +1,7 @@
+---
+# For the deploy script, as environment variables. The password is not here: facts are shown and cached.
+edge_server_mqtt__settings:
+  INSTALL_MQTT: "true"
+  MQTT_USER: "{{ edge_server_mqtt_user }}"
+edge_server__patience: 600
+edge_server__address: "{{ (edge_server__lan.stdout | from_json | first).prefsrc }}"

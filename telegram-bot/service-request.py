@@ -216,7 +216,7 @@ def pick_service(kind: str, request: dict | None) -> tuple[str | None, str]:
     if kind == "restart":
         services = [s for s in services if s not in NEVER_RESTART]
     if name not in services:
-        return None, f"unknown service {name!r}; known: {', '.join(services) or 'none'}"
+        return None, f"{name} does not run on this server; known: {', '.join(services) or 'none'}"
     return name, ""
 
 

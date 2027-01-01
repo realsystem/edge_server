@@ -185,6 +185,7 @@ format_external_drive() {
 }
 
 configure_storage() {
+    [[ "$INSTALL_FRIGATE" != "false" ]] || return 0 # an entry in /etc/fstab from before stays
     info "Configuring external storage..."
 
     # Create mount point

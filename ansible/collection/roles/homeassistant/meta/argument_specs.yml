@@ -1,0 +1,28 @@
+---
+argument_specs:
+  main:
+    short_description: Home Assistant in a container on an edge_server host
+    description:
+      - >-
+          Checks the settings and hands them to realsystem.edge_server.host, which must come after this role.
+    options: &options
+      edge_server_homeassistant_image:
+        type: str
+        default: ghcr.io/home-assistant/home-assistant:stable
+        description: Image. The default moves with every deploy; name a version to decide that yourself.
+      edge_server_homeassistant_network:
+        type: str
+        default: bridge
+        choices: [bridge, host]
+        description: host lets it discover devices on the local network.
+      edge_server_homeassistant_devices:
+        type: list
+        default: []
+        elements: str
+        description: Device paths to pass in, like /dev/serial/by-id/usb-example.
+  validate:
+    short_description: Check all input and what the host must offer, without changing anything
+    options: *options
+  verify:
+    short_description: Check what is deployed, without changing anything
+    options: *options

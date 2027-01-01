@@ -1,0 +1,33 @@
+---
+# Input and preconditions. Read-only. Ends with the settings for the host role, which deploys them.
+- name: Check the options
+  ansible.builtin.assert:
+    that: item.ok
+    fail_msg: "{{ item.msg }}"
+    quiet: true
+  loop:
+    - ok: "{{ edge_server_homeassistant_image is match('^[a-z0-9][A-Za-z0-9./:@_-]*$') }}"
+      msg: "edge_server_homeassistant_image is not an image name"
+    - ok: "{{ edge_server_homeassistant_devices | reject('match', '^/dev/[A-Za-z0-9._/+-]+$') | length == 0 }}"
+      msg: "edge_server_homeassistant_devices must be paths under /dev"
+  loop_control:
+    label: "{{ item.msg | split(' ') | first }}"
+
+- name: Look for the devices
+  ansible.builtin.stat:
+    path: "{{ item }}"
+  loop: "{{ edge_server_homeassistant_devices }}"
+  register: edge_server__devices
+
+- name: Check the devices
+  ansible.builtin.assert:
+    that: item.stat.exists
+    fail_msg: "{{ item.item }} (edge_server_homeassistant_devices) is not there: plug it in, or look for its name with 'ls -l /dev/serial/by-id'"
+    quiet: true
+  loop: "{{ edge_server__devices.results }}"
+  loop_control:
+    label: "{{ item.item }}"
+
+- name: Hand the settings to the host role
+  ansible.builtin.set_fact:
+    edge_server__components: "{{ edge_server__components | default({}) | combine({'homeassistant': edge_server_homeassistant__settings}) }}"

@@ -1,0 +1,19 @@
+---
+# Asks Telegram who the bot is, from inside its container and with the token it has there. Sends no message.
+- name: Ask Telegram who the bot is
+  ansible.builtin.command:
+    argv: [docker, exec, telegram-bot, python3, -I, -c, "{{ lookup('ansible.builtin.file', 'get_me.py') }}"]
+  register: edge_server__bot
+  until: edge_server__bot.rc == 0
+  retries: 6
+  delay: 10
+  changed_when: false
+  failed_when: false
+  check_mode: false
+
+- name: Telegram knows the bot
+  ansible.builtin.assert:
+    that: edge_server__bot.rc == 0
+    fail_msg: >-
+      Telegram bot: {{ edge_server__bot.stderr | trim }}. Everything else is deployed and works; repeating the installation would not help
+    success_msg: "{{ edge_server__bot.stdout }}"

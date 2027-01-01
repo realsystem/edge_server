@@ -119,6 +119,7 @@ write_fleet_config() {
         return 2
     fi
     fleet_require_yaml
+    [[ "$INSTALL_FRIGATE" != "false" ]] || fatal "A fleet file always installs Frigate, and this server has INSTALL_FRIGATE=false"
     local script_dir cred="" candidate ha="$HA_HOST" line tg_args=()
     script_dir="$EDGE_SCRIPT_DIR"
     for candidate in "${TELEGRAM_CREDENTIALS_FILE:-}" "$script_dir/.telegram" "$APP_DIR/.telegram"; do

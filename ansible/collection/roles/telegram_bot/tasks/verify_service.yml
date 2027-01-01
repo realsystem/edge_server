@@ -1,0 +1,36 @@
+---
+# What the deploy script is responsible for
+- name: Wait until the bot runs
+  ansible.builtin.command:
+    argv: [python3, -I, -c, "{{ lookup('ansible.builtin.file', role_path ~ '/../host/files/containers.py') }}", telegram-bot, ""]
+  register: edge_server__container
+  until: edge_server__container.rc == 0
+  retries: "{{ (edge_server__patience | int) // 10 }}"
+  delay: 10
+  changed_when: false
+  failed_when: false
+  check_mode: false
+
+- name: The container runs
+  ansible.builtin.assert:
+    that: edge_server__container.rc == 0
+    fail_msg: "{{ edge_server__container.stderr | trim }} (after {{ edge_server__patience }} seconds). See 'docker logs telegram-bot' on the host"
+    quiet: true
+
+- name: Look at the units that act on the bot's requests
+  ansible.builtin.command:
+    argv: [systemctl, is-active, "{{ item }}"]
+  loop: "{{ edge_server_telegram__watchers }}"
+  register: edge_server__watchers
+  changed_when: false
+  failed_when: false
+  check_mode: false
+
+- name: They are there exactly when there is an authenticator secret
+  ansible.builtin.assert:
+    that: (item.stdout == 'active') == (edge_server_telegram_owner_totp_secret | length > 0)
+    fail_msg: "{{ item.item }} is {{ item.stdout }}. See 'systemctl status {{ item.item }}' on the host"
+    quiet: true
+  loop: "{{ edge_server__watchers.results }}"
+  loop_control:
+    label: "{{ item.item }}"

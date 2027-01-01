@@ -1,5 +1,6 @@
 """telegram-bot/bot.py against a fake Telegram API and a fake Frigate."""
 
+import dataclasses
 import importlib.util
 import json
 import re
@@ -1412,6 +1413,21 @@ class TestRedeployCommand:
         assert "redeploy" not in [c["command"] for c in plain.commands()]
         assert "/redeploy" not in plain.help_text()
 
+    def test_managed_elsewhere(self, redeploy, telegram):
+        redeploy.cfg = dataclasses.replace(redeploy.cfg, redeploy_enabled=False)
+        send(redeploy, f"/redeploy {code_now()}")
+        assert "managed elsewhere" in telegram.texts()[-1]
+        assert not req(redeploy, "redeploy").exists() and redeploy.watches == []
+        assert not req(redeploy, "totp-last-step").exists()  # the code was not used up
+        assert "/redeploy" not in redeploy.help_text()
+        names = [c["command"] for c in redeploy.commands()]
+        assert "redeploy" not in names and {"reboot", "restart", "logs"} <= set(names)
+
+    @pytest.mark.parametrize("value,on", [(None, True), ("true", True), ("false", False)])
+    def test_the_setting_comes_from_the_environment(self, value, on):
+        env = {"TELEGRAM_BOT_TOKEN": TOKEN} | ({"REDEPLOY_ENABLED": value} if value else {})
+        assert bot.Config.from_env(env).redeploy_enabled is on
+
 
 class TestRedeployResult:
     def test_delivered_once_to_the_requester(self, reboot, telegram):
@@ -1618,7 +1634,7 @@ class TestRestartCommand:
 
     def test_unknown_service_spends_no_code(self, jobs, telegram):
         send(jobs, f"/restart nginx {code_now()}")
-        assert "Unknown service 'nginx'" in telegram.texts()[-1]
+        assert "'nginx' does not run on this server" in telegram.texts()[-1]
         assert "frigate, mosquitto" in telegram.texts()[-1]
         assert not req(jobs, "restart-request").exists()
         assert not req(jobs, "totp-last-step").exists()  # the code is still good
@@ -1627,7 +1643,7 @@ class TestRestartCommand:
 
     def test_the_bot_cannot_restart_itself(self, jobs, telegram):
         send(jobs, f"/restart telegram-bot {code_now()}")
-        assert "Unknown service" in telegram.texts()[-1]
+        assert "does not run on this server" in telegram.texts()[-1]
         assert "telegram-bot" not in telegram.texts()[-1].split("Services:")[1]
         assert not req(jobs, "restart-request").exists()
 

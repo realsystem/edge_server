@@ -1,0 +1,14 @@
+---
+namespace: realsystem
+name: edge_server
+version: 0.1.0
+readme: README.md
+authors: [realsystem]
+description: Installs, updates and checks an edge_server host (Frigate NVR, Home Assistant, MQTT broker, Telegram bot)
+license: [Apache-2.0]
+tags: [linux, frigate, homeassistant, nvr]
+repository: https://github.com/realsystem/edge_server
+documentation: https://github.com/realsystem/edge_server/tree/main/ansible/collection
+homepage: https://github.com/realsystem/edge_server
+issues: https://github.com/realsystem/edge_server/issues
+build_ignore: ["*.tar.gz", .ansible]

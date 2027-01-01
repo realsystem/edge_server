@@ -1,0 +1,11 @@
+---
+# /var/lib/realsystem/edge_server.json: what was last deployed and checked. Missing is normal (first run).
+# Unreadable means unknown: it is kept under another name, and the deploy script runs again.
+- name: Read the state file
+  ansible.builtin.command:
+    argv: [python3, -I, -c, "{{ lookup('ansible.builtin.file', 'state.py') }}", "{{ edge_server__state_file }}", "{{ edge_server__app_dir }}",
+           "{{ edge_server__unfinished_file }}", "{{ edge_server_checkout_dir }}"]
+  register: edge_server__state_read
+  changed_when: false
+  check_mode: false
+  no_log: true  # the salt

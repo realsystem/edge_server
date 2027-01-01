@@ -12,6 +12,8 @@ file cannot simply be rewritten. This tool edits just those settings in place:
     detect: enabled             only that line
     objects: track              only that list
     record: enabled, continuous.days, motion.days, alerts.retain.days, detections.retain.days
+    mqtt: user, password        only for the deploy's own broker (EDGE_MQTT_USER and
+                                EDGE_MQTT_PASS in the environment), see mqtt_login()
 
 Everything else, `cameras:` above all, its comments, quoting and passwords, is copied through
 unchanged: the file is edited as text by indentation, never loaded and dumped again. When PyYAML
@@ -29,6 +31,7 @@ from __future__ import annotations
 
 import argparse
 import difflib
+import os
 import re
 import sys
 from dataclasses import dataclass
@@ -95,6 +98,9 @@ class Settings:
     record_mode: str
     record_days: int
     alert_days: int
+    mqtt_user: str = ""
+    mqtt_pass: str = ""
+    mqtt_others: tuple[str, ...] = ()  # accounts the deploy does not manage
 
 
 # ---------------------------------------------------------------------------
@@ -328,6 +334,46 @@ def _model_block(detector: str) -> list[str]:
     ]
 
 
+# What the deploy writes when it switches MQTT off (lib/stack.sh)
+MQTT_OFF_MARK = "# no MQTT broker installed (INSTALL_MQTT=false)"
+
+
+def _quoted(value: str) -> str:
+    """For config.yml: YAML quotes, and braces doubled (Frigate reads {NAME} as a variable)."""
+    value = value.replace("{", "{{").replace("}", "}}")
+    return "'" + value.replace("'", "''") + "'"
+
+
+def mqtt_login(lines: list[str], s: Settings) -> list[str]:
+    """Give Frigate the login of the deploy's own broker, when that is the broker it uses.
+
+    Left alone: another host, MQTT switched off by hand, an account from host/mqtt-user.sh, a
+    {FRIGATE_...} variable, and anything this cannot read for certain.
+    """
+    node = get_path(lines, ["mqtt"])
+    if not s.mqtt_user or not s.mqtt_pass or node is None or _has_inline_value(node[0]):
+        return lines
+    try:
+        import yaml
+
+        mqtt = yaml.safe_load("\n".join(node))["mqtt"]
+    except Exception:  # noqa: BLE001 - no PyYAML or not readable: do not touch it
+        return lines
+    if not isinstance(mqtt, dict):
+        return lines
+    if any(MQTT_OFF_MARK in line for line in node):  # the deploy switched it off: back on
+        lines = set_path(lines, ["mqtt", "enabled"], ["enabled: true"])
+        lines = set_path(lines, ["mqtt", "host"], ["host: mosquitto"])
+    elif mqtt.get("enabled", True) is not True or mqtt.get("host") != "mosquitto":
+        return lines
+    elif str(mqtt.get("user")) in s.mqtt_others or "{FRIGATE_" in f"{mqtt.get('password')}":
+        return lines
+    for key, value in (("user", s.mqtt_user), ("password", s.mqtt_pass)):
+        if str(mqtt.get(key)).replace("{{", "{").replace("}}", "}") != value:
+            lines = set_path(lines, ["mqtt", key], [f"{key}: {_quoted(value)}"])
+    return lines
+
+
 def apply_settings(text: str, s: Settings) -> tuple[str, list[str]]:
     """The config text with the owned settings set, and the names of those that changed."""
     lines = text.split("\n")
@@ -385,6 +431,8 @@ def apply_settings(text: str, s: Settings) -> tuple[str, list[str]]:
         lines = step(
             "record", set_path(lines, ["record", kind, "retain", "days"], [f"days: {s.alert_days}"])
         )
+
+    lines = step("mqtt login", mqtt_login(lines, s))
 
     out = "\n".join(lines) + ("\n" if trailing_newline else "")
     return out, list(dict.fromkeys(changed))
@@ -465,6 +513,9 @@ def main(argv: list[str] | None = None) -> int:
             record_mode=args.record_mode,
             record_days=_int(args.record_days, "--record-days", 0, 3650),
             alert_days=_int(args.alert_days, "--alert-days", 0, 3650),
+            mqtt_user=os.environ.get("EDGE_MQTT_USER", ""),
+            mqtt_pass=os.environ.get("EDGE_MQTT_PASS", ""),
+            mqtt_others=tuple(os.environ.get("EDGE_MQTT_OTHERS", "").split()),
         )
     except SystemExit as e:
         print(e, file=sys.stderr)

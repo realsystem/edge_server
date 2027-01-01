@@ -1,0 +1,125 @@
+---
+# Input and preconditions. Read-only, and needs nothing on the host but Python. The component roles' validate
+# comes first in the same run: from it this one knows what is wanted on the host.
+- name: Check the version
+  ansible.builtin.assert:
+    that: edge_server_allow_unpinned | bool or edge_server_version is match('^[0-9a-f]{40}$')
+    fail_msg: "edge_server_version must be a full commit id (40 characters), not '{{ edge_server_version }}'. For a branch set edge_server_allow_unpinned."
+    quiet: true
+
+- name: Check the options
+  ansible.builtin.assert:
+    that: item.ok
+    fail_msg: "{{ item.msg }}"
+    quiet: true
+  loop:
+    - ok: "{{ edge_server_local_subnet is match('^$|^([0-9]{1,3}[.]){3}[0-9]{1,3}/[0-9]{1,2}$') }}"
+      msg: "edge_server_local_subnet must be an IPv4 network like 192.0.2.0/24"
+    - ok: "{{ not (edge_server_renogy_install | bool) or edge_server_renogy_address is match('^([0-9A-Fa-f]{2}:){5}[0-9A-Fa-f]{2}$') }}"
+      msg: "edge_server_renogy_install needs edge_server_renogy_address, like 00:00:5E:00:53:01"
+    - ok: "{{ not (edge_server_victron_install | bool) or edge_server_victron_address is match('^([0-9A-Fa-f]{2}:){5}[0-9A-Fa-f]{2}$') }}"
+      msg: "edge_server_victron_install needs edge_server_victron_address, like 00:00:5E:00:53:01"
+    - ok: "{{ edge_server_config_backup_dir is match('^$|^/[A-Za-z0-9._/-]+$') }}"
+      msg: "edge_server_config_backup_dir must be an absolute path"
+    - ok: "{{ edge_server_heartbeat_name is match('^[A-Za-z0-9._ -]*$') }}"
+      msg: "edge_server_heartbeat_name may have letters, digits, space, dot, dash and underscore"
+  loop_control:
+    label: "{{ item.msg | split(' ') | first }}"
+
+- name: Check the access list
+  ansible.builtin.assert:
+    that:
+      - item.address is match('^((25[0-5]|2[0-4][0-9]|1[0-9][0-9]|[1-9]?[0-9])[.]){3}(25[0-5]|2[0-4][0-9]|1[0-9][0-9]|[1-9]?[0-9])(/(3[0-2]|[12]?[0-9]))?$')
+      - item.port | int in range(1, 65536)
+      - item.proto | default('tcp') in ['tcp', 'udp']
+    fail_msg: "edge_server_firewall_allow: {{ item }} is not an IPv4 address or network, a port from 1 to 65535 and tcp or udp"
+    quiet: true
+  loop: "{{ edge_server_firewall_allow }}"
+
+# The conditions name no value: only the message is shown when one fails
+- name: Check the secrets
+  ansible.builtin.assert:
+    that: item.ok
+    fail_msg: "{{ item.msg }}"
+    quiet: true
+  loop:
+    - ok: "{{ not (edge_server_victron_install | bool) or (edge_server_victron_key is match('^[0-9A-Fa-f]{32}$')) }}"
+      msg: "edge_server_victron_key must be 32 hex digits"
+    - ok: "{{ not (edge_server_heartbeat | bool) or (edge_server_heartbeat_url is match('^https?://[^\\s]+$')) }}"
+      msg: "edge_server_heartbeat needs edge_server_heartbeat_url, the monitor's push URL"
+    - ok: "{{ 'mqtt' not in edge_server__on or edge_server_mqtt_pass | default('') | length > 0 }}"
+      msg: "edge_server_mqtt_pass must be set for the host or its group, not only for the role mqtt: this role passes it on"
+    - ok: "{{ 'telegram_bot' not in edge_server__on or edge_server_telegram_bot_token | default('') | length > 0 }}"
+      msg: "edge_server_telegram_bot_token must be set for the host or its group, not only for the role telegram_bot: this role passes it on"
+  loop_control:
+    label: "{{ item.msg | split(' ') | first }}"
+
+- name: Look at the host
+  ansible.builtin.command:
+    argv: [python3, -I, -c, "{{ lookup('ansible.builtin.file', 'preflight.py') }}"]
+    stdin: "{{ edge_server__preflight | to_json }}"
+  register: edge_server__host
+  changed_when: false
+  failed_when: false
+  check_mode: false
+
+- name: Check the host
+  ansible.builtin.assert:
+    that: edge_server__host.rc == 0
+    fail_msg: "{{ (edge_server__host.stderr | default('', true) or edge_server__host.msg | default('python3 did not run', true)) | trim }}"
+    quiet: true
+
+- name: Without the component roles their part is not checked
+  ansible.builtin.debug:
+    msg: "No component role ran before this one, so only the host itself was checked"
+  when:
+    - edge_server__on | length == 0
+    - not edge_server__deploying
+
+- name: Something must run here
+  ansible.builtin.assert:
+    that: edge_server__containers | length > 0
+    fail_msg: "Nothing to run on this host: put frigate, homeassistant, mqtt or telegram_bot of realsystem.edge_server before the host role"
+    quiet: true
+  when: edge_server__deploying
+
+- name: A component goes only when that is confirmed
+  ansible.builtin.assert:
+    that: edge_server__missing | length == 0
+    fail_msg: >-
+      This host runs {{ edge_server__missing | join(' and ') }}, but no such role of realsystem.edge_server is applied to it. Nothing was changed.
+      Apply the role, or confirm with edge_server_remove_components: [{{ edge_server__missing | join(', ') }}]. Its data and configuration stay on the host
+    quiet: true
+  when: edge_server__on | length > 0 or edge_server__deploying
+
+- name: A component cannot be both wanted and removed
+  ansible.builtin.assert:
+    that: edge_server_remove_components | intersect(edge_server__on) | length == 0
+    fail_msg: "{{ edge_server_remove_components | intersect(edge_server__on) | join(', ') }}: the role is applied and also in edge_server_remove_components"
+    quiet: true
+
+- name: Compare with an installation made by hand
+  ansible.builtin.command:
+    argv: [python3, -I, -c, "{{ lookup('ansible.builtin.file', 'takeover.py') }}"]
+    stdin: >-
+      {{ {'app_dir': edge_server__app_dir, 'settings': edge_server__settings | combine(edge_server__secrets),
+          'containers': edge_server__containers, 'telegram': edge_server__telegram_names} | to_json }}
+  register: edge_server__takeover
+  changed_when: false
+  failed_when: false
+  check_mode: false
+  no_log: true
+  when: (edge_server__host.stdout | from_json).takeover
+
+- name: Stop before a takeover that would lose something
+  ansible.builtin.assert:
+    that:
+      - edge_server__takeover.rc == 0
+      - edge_server_takeover_allow_changes | bool or not edge_server__takeover.stdout
+    fail_msg: >-
+      This host was installed by hand with other settings: {{ edge_server__takeover.stdout_lines | default([]) | join('; ') }}{{
+      edge_server__takeover.stderr | default('') }}.
+      Put them in the inventory (other lines of .telegram in edge_server_telegram_extra), or accept the change with
+      edge_server_takeover_allow_changes=true
+    quiet: true
+  when: edge_server__takeover is not skipped

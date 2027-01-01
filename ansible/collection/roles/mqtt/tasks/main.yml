@@ -1,0 +1,9 @@
+---
+- name: Check the input and hand the settings to the host role
+  ansible.builtin.include_tasks: validate.yml
+
+- name: The host role runs the deploy script and must come last
+  ansible.builtin.assert:
+    that: edge_server__deployed is not defined
+    fail_msg: "Put realsystem.edge_server.mqtt before realsystem.edge_server.host: the host role has already deployed, without it"
+    quiet: true

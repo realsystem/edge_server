@@ -23,6 +23,10 @@ check_internet() {
 
 preflight_checks() {
     info "Running pre-flight checks..."
+    case "$INSTALL_FRIGATE" in
+        true | false) ;;
+        *) fatal "INSTALL_FRIGATE must be true or false, not '$INSTALL_FRIGATE'" ;;
+    esac
 
     # Must run as root
     if [[ $EUID -ne 0 ]]; then
@@ -61,10 +65,12 @@ preflight_checks() {
 
     # An extra drive to format unattended (EXTERNAL_DRIVE_DEVICE): every refusal happens here,
     # before anything on the machine is changed. Nothing without both settings.
-    external_drive_plan
+    [[ "$INSTALL_FRIGATE" == "false" ]] || external_drive_plan
 
     # Where the recordings go: a drive to mount, or on OpenMediaVault a folder on its file systems
-    if platform_is_omv; then
+    if [[ "$INSTALL_FRIGATE" == "false" ]]; then
+        info "INSTALL_FRIGATE=false: no Frigate, so no drive for recordings"
+    elif platform_is_omv; then
         choose_omv_storage
     elif [[ -z "$EXTERNAL_DRIVE_UUID" && -z "$DRIVE_PLAN" ]] && [[ "$BATCH_MODE" != "true" ]]; then
         info "Available block devices:"
@@ -79,7 +85,7 @@ preflight_checks() {
     fi
 
     # What Frigate detects and keeps (lib/frigate.sh): asked on a manual run, set by environment variables otherwise
-    resolve_frigate_choices
+    [[ "$INSTALL_FRIGATE" == "false" ]] || resolve_frigate_choices
 
     # Optional serial console (lib/serial.sh): asked once, only where the machine has a serial port
     resolve_serial_console_choice

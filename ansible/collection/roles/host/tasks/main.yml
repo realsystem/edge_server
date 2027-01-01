@@ -1,0 +1,48 @@
+---
+- name: Check the input and the host
+  ansible.builtin.include_tasks: validate.yml
+  vars:
+    edge_server__deploying: true
+
+- name: Read what was deployed last
+  ansible.builtin.include_tasks: state.yml
+
+- name: Decide whether the deploy script has to run
+  ansible.builtin.include_tasks: decide.yml
+
+- name: Say why the deploy script runs
+  ansible.builtin.debug:
+    msg:
+      - "{{ 'deploy-edge-server.sh would run' if ansible_check_mode else 'Running deploy-edge-server.sh' }}: {{ edge_server__reasons | join('; ') }}"
+      - "{{ edge_server__changes }}"
+  changed_when: ansible_check_mode
+  when: edge_server__reasons | length > 0
+
+- name: Install, check and record
+  when:
+    - edge_server__reasons | length > 0
+    - not ansible_check_mode
+  block:
+    - name: Run the deploy script
+      ansible.builtin.include_tasks: install.yml
+
+    - name: Check the services
+      ansible.builtin.include_tasks: verify_all.yml
+
+    - name: Record what was deployed
+      ansible.builtin.include_tasks: record.yml
+
+- name: Component roles that come now are too late
+  ansible.builtin.set_fact:
+    edge_server__deployed: true
+
+# Last and apart: a camera without power or a Telegram outage is reported on every run, but running the
+# deploy script again would not repair it, only interrupt the recording of the other cameras.
+- name: Check what the deploy script cannot repair
+  ansible.builtin.include_role:
+    name: "realsystem.edge_server.{{ component }}"
+    tasks_from: verify_external
+  loop: "{{ edge_server__on | intersect(['frigate', 'telegram_bot']) }}"
+  loop_control:
+    loop_var: component
+  when: not ansible_check_mode or edge_server__reasons | length == 0

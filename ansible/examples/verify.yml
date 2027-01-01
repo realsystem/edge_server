@@ -1,0 +1,34 @@
+---
+# Only look: ansible-playbook -i inventory.yml verify.yml
+- name: Check the edge servers
+  hosts: edge_servers
+  become: true
+  tasks:
+    - name: Check the host
+      ansible.builtin.include_role:
+        name: realsystem.edge_server.host
+        tasks_from: verify
+
+    - name: Check frigate
+      ansible.builtin.include_role:
+        name: realsystem.edge_server.frigate
+        tasks_from: verify
+      when: "'frigate' in group_names"
+
+    - name: Check homeassistant
+      ansible.builtin.include_role:
+        name: realsystem.edge_server.homeassistant
+        tasks_from: verify
+      when: "'homeassistant' in group_names"
+
+    - name: Check mqtt
+      ansible.builtin.include_role:
+        name: realsystem.edge_server.mqtt
+        tasks_from: verify
+      when: "'mqtt' in group_names"
+
+    - name: Check telegram_bot
+      ansible.builtin.include_role:
+        name: realsystem.edge_server.telegram_bot
+        tasks_from: verify
+      when: "'telegram_bot' in group_names"

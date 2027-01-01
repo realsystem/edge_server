@@ -131,7 +131,7 @@ RESTART_COMMAND = {
     "description": "Restart one container (authenticator code)",
 }
 RESTART_HELP = (
-    "\n/restart <service> <code> - restart one container, e.g. frigate; same authenticator code"
+    "\n/restart <service> <code> - restart one container of this server; same authenticator code"
 )
 LOGS_COMMAND = {"command": "logs", "description": "Recent log lines of one container"}
 LOGS_HELP = "\n/logs <service> [lines] - last log lines of a container (default 100, at most 1000)"
@@ -226,6 +226,7 @@ class Config:
     totp_secret: str = ""  # base32; empty = /reboot is off
     requests_dir: Path = Path("/requests")  # shared with the host-side reboot watcher
     reboot_min_uptime: float = 600.0  # refuse to reboot a host that booted less than this ago
+    redeploy_enabled: bool = True  # REDEPLOY_ENABLED=false: versions are managed elsewhere
     redeploy_poll: float = 5.0  # seconds between looks for the redeploy result
     redeploy_start_wait: float = 120.0  # the host must pick the request up within this
     redeploy_max_wait: float = 2700.0  # give up waiting for a result after this
@@ -328,6 +329,7 @@ class Config:
             alert_interval=float(env.get("ALERT_INTERVAL", cls.alert_interval)),
             alert_repeat=float(env.get("ALERT_REPEAT_HOURS", cls.alert_repeat / 3600)) * 3600,
             watch=watch,
+            redeploy_enabled=env.get("REDEPLOY_ENABLED", "true").strip().lower() != "false",
             boot_notice=env.get("ALERT_BOOT", "true").strip().lower()
             not in ("false", "0", "no", "off"),
             alert_confirm=max(1, confirm),
@@ -746,9 +748,10 @@ def disk_usage(path: Path) -> tuple[int, int] | None:
 
 def system_path(cfg: Config) -> Path:
     """A path on the host's system disk. app_dir itself is only the container's own
-    filesystem; its frigate/ subfolder is a bind mount of the host's."""
-    frigate = cfg.app_dir / "frigate"
-    return frigate if frigate.exists() else cfg.app_dir
+    filesystem; what the deploy mounts there from the host is on the host's: the frigate/ folder,
+    and the compose file where there is no Frigate."""
+    mounted = (cfg.app_dir / "frigate", cfg.app_dir / "docker-compose.yml")
+    return next((path for path in mounted if path.exists()), cfg.app_dir)
 
 
 def watched_disks(cfg: Config) -> list[tuple[str, Path]]:
@@ -775,10 +778,13 @@ def format_disk_alert(
 ) -> str:
     pct_used = 100 - (100 * free / total if total else 0)
     name = label if label.endswith("disk") else f"{label} disk"
-    summary = (
-        f"{name[:1].upper()}{name[1:]} is {pct_used:.0f}% full; "
+    # only the disk with the recordings empties itself
+    effect = (
         "Frigate will start deleting old recordings."
+        if "recordings" in label
+        else "free some space."
     )
+    summary = f"{name[:1].upper()}{name[1:]} is {pct_used:.0f}% full; {effect}"
     if test:
         return layout.render(
             "attention",
@@ -1855,7 +1861,9 @@ class Bot:
         if self.control:
             commands.append(FLEET_COMMAND)
         if self.cfg.totp_secret:
-            commands += [REBOOT_COMMAND, REDEPLOY_COMMAND, RESTART_COMMAND, LOGS_COMMAND]
+            commands += [REBOOT_COMMAND, RESTART_COMMAND, LOGS_COMMAND]
+            if self.cfg.redeploy_enabled:
+                commands.insert(-2, REDEPLOY_COMMAND)
         if self.assistant is not None:
             commands.append(ASK_COMMAND)
         if self.cfg.farm_status is not None:
@@ -1863,7 +1871,8 @@ class Bot:
         return commands
 
     def help_text(self) -> str:
-        extra = REBOOT_HELP + REDEPLOY_HELP + RESTART_HELP + LOGS_HELP
+        redeploy = REDEPLOY_HELP if self.cfg.redeploy_enabled else ""
+        extra = REBOOT_HELP + redeploy + RESTART_HELP + LOGS_HELP
         text = HELP + (FLEET_HELP if self.control else "") + (AUDIT_HELP if self.governance else "")
         text += ASK_HELP if self.assistant is not None else ""
         text += FARM_HELP if self.cfg.farm_status is not None else ""
@@ -2743,6 +2752,15 @@ class Bot:
 
     def cmd_redeploy(self, chat_id: int, user_id: int, message: dict, args: list[str]) -> None:
         cfg = self.cfg
+        if not cfg.redeploy_enabled:
+            self.say(
+                chat_id,
+                "info",
+                "Redeploy",
+                "This server is managed elsewhere: its version is set by the tool that deploys it, "
+                "so /redeploy is switched off here.",
+            )
+            return
 
         def precheck() -> str | None:
             if self._redeploy_in_progress():
@@ -2883,10 +2901,13 @@ class Bot:
         services = [s for s in compose_services(cfg) if s not in HIDDEN_FROM_RESTART]
         service = args[0].lower() if args else ""
         if cfg.totp_secret and (len(args) < 2 or service not in services):
-            known = ", ".join(services) or "none found"
+            known = ", ".join(services) or "none besides this bot"
             if service and len(args) >= 2:
                 self.say(
-                    chat_id, "failed", "Restart", f"Unknown service '{service}'. Services: {known}"
+                    chat_id,
+                    "failed",
+                    "Restart",
+                    f"'{service}' does not run on this server. Services: {known}",
                 )
             else:
                 self.say(

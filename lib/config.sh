@@ -62,6 +62,11 @@ PXE_FIREWALL="${PXE_FIREWALL:-false}"
 PXE_HTTP_PORT="${PXE_HTTP_PORT:-8069}"
 # Ports of other software on this host: "ADDRESS:PORT[/tcp|/udp] ...", an IPv4 address or network each
 FIREWALL_ALLOW="${FIREWALL_ALLOW:-}"
+# false: no Frigate on this server (its container is removed, its configuration and recordings stay)
+INSTALL_FRIGATE="${INSTALL_FRIGATE:-true}"
+# Which images a deploy fetches. always: also a newer build of a tag that is already here (:stable), which
+# restarts that container. missing: only images that are not here, so a deploy touches nothing else
+PULL_IMAGES="${PULL_IMAGES:-always}"
 # Home Assistant container: image, network and devices (lib/homeassistant.sh)
 HOMEASSISTANT_DEFAULT_IMAGE="ghcr.io/home-assistant/home-assistant:stable"
 HOMEASSISTANT_IMAGE="${HOMEASSISTANT_IMAGE:-$HOMEASSISTANT_DEFAULT_IMAGE}"
@@ -148,6 +153,9 @@ REDEPLOY_REPO="${REDEPLOY_REPO:-https://github.com/realsystem/edge_server.git}"
 # not pre-release names. Deliberately a constant, not a setting.
 readonly RELEASE_TAG_REGEX='^v[0-9]+\.[0-9]+(\.[0-9]+)?$'
 REDEPLOY_REQUIRE_CI="${REDEPLOY_REQUIRE_CI:-true}"
+# false on a host whose versions another tool decides (ansible/collection): no /redeploy watcher,
+# the bot says so, and --auto refuses. A plain manual run keeps a saved false.
+REDEPLOY_ENABLED="${REDEPLOY_ENABLED:-true}"
 VERIFY_TIMEOUT="${VERIFY_TIMEOUT:-300}"
 REDEPLOY_LOCK_FILE="${REDEPLOY_LOCK_FILE:-/run/lock/edge-redeploy.lock}"
 ROLLED_BACK=false

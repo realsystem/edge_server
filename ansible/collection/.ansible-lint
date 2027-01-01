@@ -1,0 +1,5 @@
+---
+profile: production
+# Every variable starts with edge_server_ (the repository), not with the role's name.
+skip_list:
+  - var-naming[no-role-prefix]

@@ -1,0 +1,44 @@
+---
+# What the deploy script is responsible for
+- name: Find the address on the local network
+  ansible.builtin.command:
+    argv: [ip, -j, -4, route, get, 192.0.2.1]
+  register: edge_server__lan
+  changed_when: false
+  check_mode: false
+
+- name: Wait until the broker runs
+  ansible.builtin.command:
+    argv: [python3, -I, -c, "{{ lookup('ansible.builtin.file', role_path ~ '/../host/files/containers.py') }}", mosquitto, ""]
+  register: edge_server__container
+  until: edge_server__container.rc == 0
+  retries: "{{ (edge_server__patience | int) // 10 }}"
+  delay: 10
+  changed_when: false
+  failed_when: false
+  check_mode: false
+
+- name: The container runs
+  ansible.builtin.assert:
+    that: edge_server__container.rc == 0
+    fail_msg: "{{ edge_server__container.stderr | trim }} (after {{ edge_server__patience }} seconds). See 'docker logs mosquitto' on the host"
+    quiet: true
+
+- name: Try the MQTT account, a wrong password and no account
+  ansible.builtin.command:
+    argv: [python3, -I, -c, "{{ lookup('ansible.builtin.file', 'mqtt_login.py') }}"]
+    stdin: "{{ {'host': edge_server__address, 'port': 1883, 'user': edge_server_mqtt_user, 'password': edge_server_mqtt_pass} | to_json }}"
+  register: edge_server__mqtt
+  until: edge_server__mqtt.rc == 0
+  retries: 6
+  delay: 5
+  changed_when: false
+  failed_when: false
+  check_mode: false
+  no_log: true
+
+- name: The MQTT broker knows the account and nobody else
+  ansible.builtin.assert:
+    that: edge_server__mqtt.rc == 0
+    fail_msg: "MQTT: {{ edge_server__mqtt.stderr | trim }}. See 'docker logs mosquitto' on the host"
+    quiet: true

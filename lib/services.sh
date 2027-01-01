@@ -13,27 +13,80 @@ install_docker_firewall_helper() {
 # (Frigate's web UI and RTSP restream have no login on these ports).
 set -euo pipefail
 LOCAL_SUBNET="__LOCAL_SUBNET__"
+ALLOW=(__ALLOW__) # FIREWALL_ALLOW as ADDRESS,PORT,PROTOCOL; the port is the published one, not the container's
+# PORT,PROTOCOL of those that belong to their listed addresses only: all but this stack's own, where the list adds
+# to the local network as it does in UFW. They may be published before or after this runs.
+ONLY=(__ONLY__)
 CHAIN=EDGE-DOCKER-INPUT
 
 iptables -w -N DOCKER-USER 2> /dev/null || true # Docker creates it; harmless if it exists
 iptables -w -N "$CHAIN" 2> /dev/null || true
 iptables -w -F "$CHAIN"
 iptables -w -A "$CHAIN" -m conntrack --ctstate ESTABLISHED,RELATED -j RETURN
+for entry in ${ALLOW[@]+"${ALLOW[@]}"}; do
+    IFS=, read -r address port proto <<< "$entry"
+    iptables -w -A "$CHAIN" -s "$address" -p "$proto" -m conntrack --ctorigdstport "$port" -j RETURN
+done
 iptables -w -A "$CHAIN" -s "$LOCAL_SUBNET" -j RETURN
 iptables -w -A "$CHAIN" -i tailscale0 -j RETURN
 iptables -w -A "$CHAIN" -i docker0 -j RETURN   # containers talking out and to each other
 iptables -w -A "$CHAIN" -i br+ -j RETURN
 iptables -w -A "$CHAIN" -j DROP
 iptables -w -C DOCKER-USER -j "$CHAIN" 2> /dev/null || iptables -w -I DOCKER-USER 1 -j "$CHAIN"
+
+# The ports in ONLY, closed for everybody else. In the mangle table, which comes before the filter table: there
+# Tailscale accepts whatever comes over its interface, and whether before DOCKER-USER depends on who started last.
+# The list has IPv4 addresses only, so over IPv6 these ports are closed. Docker hands IPv6 connections on (FORWARD)
+# or takes them itself (docker-proxy, INPUT).
+closed_ports() { # TOOL HOOK...
+    local tool=$1 entry address port proto from
+    shift
+    "$tool" -w -t mangle -N "$CHAIN" 2> /dev/null || true
+    "$tool" -w -t mangle -F "$CHAIN"
+    if ((${#ONLY[@]} > 0)); then
+        "$tool" -w -t mangle -A "$CHAIN" -m conntrack --ctstate ESTABLISHED,RELATED -j RETURN
+        for from in lo docker0 br-+; do # this machine and its containers
+            "$tool" -w -t mangle -A "$CHAIN" -i "$from" -j RETURN
+        done
+    fi
+    for entry in ${ALLOW[@]+"${ALLOW[@]}"}; do
+        IFS=, read -r address port proto <<< "$entry"
+        [[ "$tool" == iptables && " ${ONLY[*]} " == *" $port,$proto "* ]] || continue
+        "$tool" -w -t mangle -A "$CHAIN" -s "$address" -p "$proto" -m conntrack --ctorigdstport "$port" -j RETURN
+    done
+    for entry in ${ONLY[@]+"${ONLY[@]}"}; do
+        IFS=, read -r port proto <<< "$entry"
+        # DNAT: published here, not a connection to another machine that this one only forwards
+        "$tool" -w -t mangle -A "$CHAIN" -p "$proto" -m conntrack --ctstate DNAT --ctorigdstport "$port" -j DROP
+        [[ "$tool" == iptables ]] \
+            || "$tool" -w -t mangle -A "$CHAIN" -p "$proto" -m addrtype --dst-type LOCAL -m conntrack --ctorigdstport "$port" -j DROP
+    done
+    for from in "$@"; do
+        "$tool" -w -t mangle -C "$from" -j "$CHAIN" 2> /dev/null || "$tool" -w -t mangle -I "$from" 1 -j "$CHAIN"
+    done
+}
+closed_ports iptables FORWARD
+if ip6tables -w -t mangle -S > /dev/null 2>&1; then # else no IPv6 on this machine
+    closed_ports ip6tables FORWARD INPUT
+fi
 SCRIPT
-    sed -i "s|__LOCAL_SUBNET__|${LOCAL_SUBNET}|" "$APP_DIR/docker-firewall.sh"
+    local entry allow="" only="" own=" 8971 1883 8123 $GLANCES_PORT $PROCESSOR_PORT $CONTROL_PORT "
+    local -a entries
+    IFS=' ' read -ra entries <<< "${FIREWALL_ALLOW//$'\n'/ }"
+    for entry in ${entries[@]+"${entries[@]}"}; do
+        parse_firewall_entry "$entry" || continue # configure_firewall has warned
+        allow+="${allow:+ }$FW_ADDRESS,$FW_PORT,$FW_PROTO"
+        [[ "$own" == *" $FW_PORT "* || " $only " == *" $FW_PORT,$FW_PROTO "* ]] || only+="${only:+ }$FW_PORT,$FW_PROTO"
+    done
+    sed -i -e "s|__LOCAL_SUBNET__|${LOCAL_SUBNET}|" -e "s|__ALLOW__|${allow}|" -e "s|__ONLY__|${only}|" "$APP_DIR/docker-firewall.sh"
     chmod 700 "$APP_DIR/docker-firewall.sh"
 
     cat > "$dir/edge-docker-firewall.service" << UNIT
 [Unit]
 Description=Restrict Docker published ports to the local network and Tailscale
-After=docker.service
-Requires=docker.service
+# Before Docker starts the containers, so that no port is open for a moment at boot. Docker keeps the rules it finds.
+Before=docker.service
+After=ufw.service
 PartOf=docker.service
 
 [Service]
@@ -42,7 +95,7 @@ RemainAfterExit=yes
 ExecStart=$APP_DIR/docker-firewall.sh
 
 [Install]
-WantedBy=multi-user.target
+WantedBy=multi-user.target docker.service
 UNIT
 }
 
@@ -203,13 +256,14 @@ UNIT
 
 # Names of the containers this deployment runs
 stack_containers() {
-    local containers="frigate"
+    local containers=""
+    [[ "$INSTALL_FRIGATE" != "false" ]] && containers="frigate"
     [[ "$INSTALL_MQTT" == "true" ]] && containers="$containers mosquitto"
     [[ "$INSTALL_HOMEASSISTANT" == "true" ]] && containers="$containers homeassistant"
     [[ "$INSTALL_TELEGRAM_BOT" == "true" ]] && containers="$containers telegram-bot"
     [[ "${PROCESSOR_ACTIVE:-false}" == "true" ]] && containers="$containers processor"
     [[ "${GLANCES_ACTIVE:-false}" == "true" ]] && containers="$containers glances"
-    echo "$containers"
+    echo "${containers# }"
 }
 
 create_systemd_service() {
@@ -353,7 +407,16 @@ start_services() {
     # Pull images (the Telegram bot image is built locally, there is nothing to pull)
     local -a pullable
     mapfile -t pullable < <(docker compose config --services | grep -vx telegram-bot || true)
-    docker compose pull "${pullable[@]}"
+    local -a policy=()
+    [[ "$PULL_IMAGES" != "missing" ]] || policy=(--policy missing)
+    # without a name it would pull everything, the bot's local image too
+    if ((${#pullable[@]} > 0)) && ! docker compose pull "${policy[@]}" "${pullable[@]}"; then
+        # The containers still run as before; the file must say the same, or the next boot looks for
+        # the image that could not be pulled
+        [[ ! -f docker-compose.yml.previous ]] || mv docker-compose.yml.previous docker-compose.yml
+        fatal "Could not pull the images (see above): no container was changed"
+    fi
+    rm -f docker-compose.yml.previous
 
     # Start stack. --remove-orphans stops and removes services that were
     # turned off (e.g. Home Assistant/Mosquitto); their data stays on disk.
@@ -361,8 +424,9 @@ start_services() {
     docker compose up -d --remove-orphans
     glances_wait_healthy
 
-    # Frigate only reads its config at start-up
-    if [[ -n "${FRIGATE_CONFIG_HASH_BEFORE:-}" ]] && [[ -f "$APP_DIR/frigate/config.yml" ]]; then
+    # Frigate only reads its config at start-up. Only when this run changed the file: a restart is a gap
+    # in the recordings
+    if [[ "$INSTALL_FRIGATE" != "false" && -n "${FRIGATE_CONFIG_HASH_BEFORE:-}" && -f "$APP_DIR/frigate/config.yml" ]]; then
         local hash_now
         hash_now=$(sha256sum "$APP_DIR/frigate/config.yml" | cut -d' ' -f1)
         if [[ "$hash_now" != "$FRIGATE_CONFIG_HASH_BEFORE" ]]; then
@@ -406,8 +470,10 @@ show_summary() {
         echo
     fi
     echo "Access URLs (replace with Tailscale IP for remote access):"
-    echo "  - Frigate NVR:    https://${ip_addr}:8971 (login; the browser warns about its own certificate)"
-    echo "    no password yet? README: Frigate login"
+    if [[ "$INSTALL_FRIGATE" != "false" ]]; then
+        echo "  - Frigate NVR:    https://${ip_addr}:8971 (login; the browser warns about its own certificate)"
+        echo "    no password yet? README: Frigate login"
+    fi
     [[ "$INSTALL_HOMEASSISTANT" == "true" ]] && echo "  - Home Assistant: http://${ip_addr}:8123"
     [[ "$INSTALL_TELEGRAM_BOT" == "true" ]] && echo "  - Telegram bot:   send /status or /diag to your bot"
     if [[ "${GLANCES_ACTIVE:-false}" == "true" ]]; then
@@ -438,13 +504,15 @@ show_summary() {
     echo
     echo "Configuration Files:"
     echo "  - Docker Compose:  ${APP_DIR}/docker-compose.yml"
-    echo "  - Frigate Config:  ${APP_DIR}/frigate/config.yml"
+    [[ "$INSTALL_FRIGATE" != "false" ]] && echo "  - Frigate Config:  ${APP_DIR}/frigate/config.yml"
     [[ "$INSTALL_HOMEASSISTANT" == "true" ]] && echo "  - HA Config:       ${APP_DIR}/ha-config/configuration.yaml"
     [[ "$INSTALL_MQTT" == "true" ]] && echo "  - Mosquitto:       ${APP_DIR}/mosquitto/config/mosquitto.conf"
     echo
-    echo "Storage:"
-    echo "  - Video Storage:   ${STORAGE_MOUNT}/frigate"
-    echo
+    if [[ "$INSTALL_FRIGATE" != "false" ]]; then
+        echo "Storage:"
+        echo "  - Video Storage:   ${STORAGE_MOUNT}/frigate"
+        echo
+    fi
     echo "Management Commands:"
     echo "  - View logs:       cd ${APP_DIR} && docker compose logs -f"
     echo "  - Restart stack:   sudo systemctl restart edge-server"
@@ -460,12 +528,12 @@ show_summary() {
     if platform_is_omv; then
         echo
         echo "OpenMediaVault: left to OMV, not changed by this deploy:"
-        echo "  - firewall (no UFW, no Docker rule): Frigate's web UI (port 8971, with login) is open to every network; restrict it in OMV if needed"
+        echo "  - firewall (no UFW, no Docker rule): the ports above are open to every network; restrict them in OMV if needed"
         echo "  - network, system time zone, drive mounts, automatic updates"
     fi
     echo
     echo "Next Steps:"
-    if [[ "$(frigate_active_cameras "$APP_DIR/frigate/config.yml")" == "0" ]]; then
+    if [[ "$INSTALL_FRIGATE" != "false" && "$(frigate_active_cameras "$APP_DIR/frigate/config.yml")" == "0" ]]; then
         echo "  - Add your cameras: https://${ip_addr}:8971, Settings > Camera management > Add New Camera"
     fi
     if [[ "$INSTALL_HOMEASSISTANT" == "true" ]]; then

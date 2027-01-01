@@ -2038,7 +2038,7 @@ class TestUnattendedHardening:
         assert 'LOCAL_SUBNET="10.1.0.0/16"' in text and "__" not in text
         unit = (units / "edge-docker-firewall.service").read_text()
         assert f"ExecStart={app}/docker-firewall.sh" in unit
-        assert "After=docker.service" in unit and "PartOf=docker.service" in unit
+        assert "Before=docker.service" in unit and "PartOf=docker.service" in unit
         log = (stub_path / "log").read_text()
         # restarted on every deploy, so a changed subnet reaches Docker's chain at once
         assert "systemctl enable edge-docker-firewall.service" in log
@@ -2046,6 +2046,12 @@ class TestUnattendedHardening:
         assert log.index("systemctl restart edge-docker-firewall.service") > log.index(
             "daemon-reload"
         )
+
+    @staticmethod
+    def no_ip6tables(stub_path):
+        """A machine without IPv6. Without this the real one would run, for a test run by root."""
+        (stub_path / "ip6tables").write_text("#!/usr/bin/env bash\nexit 3\n")
+        (stub_path / "ip6tables").chmod(0o755)
 
     def test_firewall_script_applies_the_expected_rules(self, stub_path, tmp_path):
         app, _, _ = self.install_helpers(stub_path, tmp_path)
@@ -2057,6 +2063,7 @@ class TestUnattendedHardening:
             "exit 0\n"
         )
         iptables.chmod(0o755)
+        self.no_ip6tables(stub_path)
         (stub_path / "log").write_text("")
         env = {"PATH": f"{stub_path}:{os.environ['PATH']}", "STUB_LOG": str(stub_path / "log")}
         result = run_bash(f"{app}/docker-firewall.sh", env=env)
@@ -2064,7 +2071,7 @@ class TestUnattendedHardening:
         rules = [
             line.removeprefix("iptables -w ")
             for line in (stub_path / "log").read_text().splitlines()
-            if line.startswith("iptables")
+            if line.startswith("iptables") and " -t mangle " not in line
         ]
         a = "-A EDGE-DOCKER-INPUT"
         assert rules.index(f"{a} -s 10.1.0.0/16 -j RETURN") < rules.index(f"{a} -j DROP")
@@ -2081,6 +2088,7 @@ class TestUnattendedHardening:
         iptables = stub_path / "iptables"
         iptables.write_text('#!/usr/bin/env bash\necho "iptables $*" >> "$STUB_LOG"\nexit 0\n')
         iptables.chmod(0o755)
+        self.no_ip6tables(stub_path)
         run_bash(f"{app}/docker-firewall.sh", env=env)
         assert "-I DOCKER-USER" not in (stub_path / "log").read_text()  # -C succeeded
 
@@ -2685,6 +2693,44 @@ class TestAutoRedeploy:
         self.run(world, "TELEGRAM_REBOOT_ENABLED=false; install_auto_redeploy")
         assert not (world.tmp / "units" / "edge-redeploy.path").exists()
         assert not (world.tmp / "units" / "edge-redeploy.service").exists()
+
+    # ---- REDEPLOY_ENABLED=false: another tool decides the version ----
+
+    def test_managed_host_has_no_watcher(self, world):
+        self.run(world, "TELEGRAM_REBOOT_ENABLED=true; install_auto_redeploy")
+        (world.app / "bot-requests" / "redeploy").touch()
+        off = "TELEGRAM_REBOOT_ENABLED=true; install_auto_redeploy"
+        result = self.run(world, off, REDEPLOY_ENABLED="false")
+        assert result.returncode == 0 and "REDEPLOY_ENABLED=false" in result.stdout
+        assert not (world.tmp / "units" / "edge-redeploy.path").exists()
+        assert not (world.tmp / "units" / "edge-redeploy.service").exists()
+        assert not (world.app / "bot-requests" / "redeploy").exists()
+        assert "systemctl disable --now edge-redeploy.path" in world.log()
+
+    def test_managed_host_refuses_auto(self, world):
+        old = world.head()
+        world.push()
+        result = self.run(world, "auto_update", REDEPLOY_ENABLED="false")
+        assert result.returncode == 1 and "managed elsewhere" in result.stdout
+        assert world.result()["status"] == "refused"
+        assert world.head() == old and "APPLY" not in world.log()
+
+    def test_managed_host_stays_managed_on_a_plain_run(self, world):
+        self.run(world, "save_settings", REDEPLOY_ENABLED="false")
+        show = 'echo "enabled=$REDEPLOY_ENABLED"'
+        assert "enabled=false" in self.run(world, show).stdout
+        assert "enabled=true" in self.run(world, show, REDEPLOY_ENABLED="true").stdout
+        (world.app / "deploy.env").unlink()
+        assert "enabled=true" in self.run(world, show).stdout
+
+    def test_the_bot_is_told_only_on_a_managed_host(self, world):
+        on = "INSTALL_TELEGRAM_BOT=true; create_app_stack"
+        compose = world.app / "docker-compose.yml"
+        assert self.run(world, on).returncode == 0
+        assert "REDEPLOY_ENABLED" not in compose.read_text()
+        assert self.run(world, on, REDEPLOY_ENABLED="false").returncode == 0
+        services = yaml.safe_load(compose.read_text())["services"]
+        assert "REDEPLOY_ENABLED=false" in services["telegram-bot"]["environment"]
 
     def test_unreachable_repo_only_skips_redeploy(self, world):
         shutil.rmtree(world.app / "source")

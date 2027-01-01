@@ -1,0 +1,53 @@
+---
+# What each one means: meta/argument_specs.yml. Required: edge_server_version.
+edge_server_allow_unpinned: false
+edge_server_repo_url: https://github.com/realsystem/edge_server.git
+edge_server_checkout_dir: /opt/realsystem/edge_server
+edge_server_takeover_allow_changes: false
+edge_server_remove_components: []
+edge_server_pull_images: missing
+
+# Access
+edge_server_firewall_allow: []
+edge_server_local_subnet: ""
+edge_server_pxe_firewall: false
+edge_server_pxe_http_port: 8069
+edge_server_tailscale_auth_key: ""
+
+# The host
+edge_server_timezone: ""
+edge_server_host_type: ""
+edge_server_cpu_no_turbo: false
+edge_server_md_alert: false
+edge_server_config_backup_dir: ""
+edge_server_config_backup_keep: 14
+edge_server_serial_console: false
+edge_server_serial_console_port: auto
+edge_server_serial_console_baud: 115200
+edge_server_serial_grub_timeout: 5
+
+# Monitoring
+edge_server_heartbeat: false
+edge_server_heartbeat_url: ""
+edge_server_heartbeat_name: ""
+edge_server_install_glances: false
+edge_server_glances_port: 61208
+edge_server_glances_hostname: ""
+
+# Job queue
+edge_server_install_processor: false
+edge_server_processor_image: ""
+edge_server_processor_port: 8090
+edge_server_processor_bind: ""
+edge_server_processor_admin_email: owner@edge.local
+edge_server_processor_worker_auth: signature
+
+# Battery and solar add-ons (Bluetooth), and shutdown on battery. false does not remove an installed one.
+edge_server_victron_install: false
+edge_server_victron_address: ""
+edge_server_victron_key: ""
+edge_server_renogy_install: false
+edge_server_renogy_address: ""
+edge_server_nut_power_install: false
+edge_server_nut_shutdown_delay: 600
+edge_server_nut_low_battery: 20

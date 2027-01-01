@@ -1,0 +1,4 @@
+---
+edge_server_homeassistant_image: ghcr.io/home-assistant/home-assistant:stable
+edge_server_homeassistant_network: bridge
+edge_server_homeassistant_devices: []

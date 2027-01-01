@@ -1,0 +1,33 @@
+---
+# ansible-playbook -i inventory.yml site.yml            deploy
+# ansible-playbook -i inventory.yml site.yml --check    what would change
+#
+# A component runs on a host because its role is applied to it. The host role comes last: it installs all of
+# them in one go. A host that has a component and no longer gets its role stops with a message.
+- name: Hand over the components
+  hosts: edge_servers
+  become: true
+  tasks:
+    - name: Frigate
+      ansible.builtin.include_role:
+        name: realsystem.edge_server.frigate
+      when: "'frigate' in group_names"
+
+    - name: Home Assistant
+      ansible.builtin.include_role:
+        name: realsystem.edge_server.homeassistant
+      when: "'homeassistant' in group_names"
+
+    - name: MQTT broker
+      ansible.builtin.include_role:
+        name: realsystem.edge_server.mqtt
+      when: "'mqtt' in group_names"
+
+    - name: Telegram bot
+      ansible.builtin.include_role:
+        name: realsystem.edge_server.telegram_bot
+      when: "'telegram_bot' in group_names"
+
+    - name: Install and check the host
+      ansible.builtin.include_role:
+        name: realsystem.edge_server.host

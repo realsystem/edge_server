@@ -1,0 +1,13 @@
+---
+edge_server_frigate_image: ""
+edge_server_frigate_hwaccel: auto
+edge_server_frigate_detector: auto
+edge_server_frigate_objects: people
+edge_server_frigate_record_mode: motion
+edge_server_frigate_record_days: 14
+edge_server_frigate_alert_days: 10
+edge_server_frigate_config_merge: true
+edge_server_frigate_storage_dir: /mnt/storage
+edge_server_frigate_drive_uuid: ""
+edge_server_frigate_storage_migrate: false
+edge_server_frigate_verify_from: ""

@@ -1,0 +1,28 @@
+---
+- name: Read the compose file and the commit
+  ansible.builtin.command:
+    argv: [python3, -I, -c, "{{ lookup('ansible.builtin.file', 'state.py') }}", "/nonexistent", "{{ edge_server__app_dir }}",
+           "/nonexistent", "{{ edge_server_checkout_dir }}"]
+  register: edge_server__now
+  changed_when: false
+
+- name: Make a salt for the settings' checksum
+  ansible.builtin.command:
+    argv: [openssl, rand, -hex, "16"]
+  register: edge_server__salt
+  changed_when: false
+  no_log: true
+
+- name: Write the state file
+  ansible.builtin.copy:
+    content: "{{ edge_server__new_state | to_nice_json }}\n"
+    dest: "{{ edge_server__state_file }}"
+    owner: root
+    group: root
+    mode: "0600"
+  no_log: true
+
+- name: The installation is finished
+  ansible.builtin.file:
+    path: "{{ edge_server__unfinished_file }}"
+    state: absent

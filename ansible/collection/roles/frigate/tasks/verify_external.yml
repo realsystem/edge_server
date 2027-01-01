@@ -1,0 +1,23 @@
+---
+- name: Wait for frames from every camera that is switched on
+  ansible.builtin.command:
+    argv: [python3, -I, -c, "{{ lookup('ansible.builtin.file', 'cameras.py') }}"]
+  register: edge_server__cameras
+  until: edge_server__cameras.rc == 0 and (edge_server__cameras.stdout | from_json).silent | length == 0
+  retries: "{{ (edge_server__camera_patience | int) // 10 }}"
+  delay: 10
+  changed_when: false
+  failed_when: false
+  check_mode: false
+
+- name: Every camera delivers frames
+  ansible.builtin.assert:
+    that:
+      - edge_server__cameras.rc == 0
+      - (edge_server__cameras.stdout | from_json).silent | length == 0
+    fail_msg: >-
+      {{ edge_server__cameras.stderr | trim if edge_server__cameras.rc != 0 else
+         'No frames from ' ~ (edge_server__cameras.stdout | from_json).silent | join(', ') }}.
+      Check the camera's power and network, or switch it off in Frigate (Settings > Camera management). Everything else is deployed
+      and works; repeating the installation would not help
+    success_msg: "Frames per second: {{ (edge_server__cameras.stdout | from_json).fps | to_json }}"

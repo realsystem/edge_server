@@ -1,0 +1,27 @@
+---
+# The conditions name no value: only the message is shown when one fails.
+# Input and preconditions. Read-only. Ends with the settings for the host role, which deploys them.
+- name: Check the options
+  ansible.builtin.assert:
+    that: item.ok
+    fail_msg: "{{ item.msg }}"
+    quiet: true
+  loop:
+    - ok: "{{ edge_server_telegram_bot_token is match('^[0-9]{5,}:[A-Za-z0-9_-]{20,}$') }}"
+      msg: "edge_server_telegram_bot_token is not a bot token (123456:ABC...)"
+    - ok: "{{ edge_server_telegram_allowed_ids | length > 0 }}"
+      msg: "edge_server_telegram_allowed_ids is empty: nobody could use the bot"
+    - ok: "{{ edge_server_telegram_owner_totp_secret is match('^$|^[A-Za-z2-7 -]{16,}=*$') }}"
+      msg: "edge_server_telegram_owner_totp_secret must be base32 (A-Z, 2-7), 16 characters or more"
+    - ok: "{{ (edge_server_telegram_extra.keys() | reject('match', '^[A-Z][A-Z0-9_]*$') | length == 0) and
+              (edge_server_telegram_extra.values() | map('string') | select('search', '[\\r\\n]') | length == 0) and
+              (edge_server_telegram_extra.keys() | select('in', edge_server_telegram__own) | length == 0) }}"
+      msg: "edge_server_telegram_extra must be NAME to a value of one line, without the names that have an option of their own"
+    - ok: "{{ edge_server_telegram_ha_host is match('^$|^[A-Za-z0-9][A-Za-z0-9.-]*$') }}"
+      msg: "edge_server_telegram_ha_host must be an address or a host name"
+  loop_control:
+    label: "{{ item.msg | split(' ') | first }}"
+
+- name: Hand the settings to the host role
+  ansible.builtin.set_fact:
+    edge_server__components: "{{ edge_server__components | default({}) | combine({'telegram_bot': edge_server_telegram__settings}) }}"

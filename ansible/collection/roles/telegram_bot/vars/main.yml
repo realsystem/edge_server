@@ -1,0 +1,12 @@
+---
+# For the deploy script, as environment variables. The token and the other secrets are not here: facts are
+# shown and cached. REDEPLOY_ENABLED: the inventory decides the version, so the bot's /redeploy is off.
+edge_server_telegram__settings:
+  INSTALL_TELEGRAM_BOT: auto
+  REDEPLOY_ENABLED: "false"
+  HA_HOST: "{{ edge_server_telegram_ha_host }}"
+  HA_PORT: "{{ edge_server_telegram_ha_port | string }}"
+edge_server_telegram__own: [TELEGRAM_BOT_TOKEN, TELEGRAM_ALLOWED_IDS, OWNER_TOTP_SECRET, REBOOT_TOTP_SECRET, HA_HOST, HA_PORT]
+# What acts on the bot's requests, there only with an authenticator secret
+edge_server_telegram__watchers: [edge-reboot.path, edge-restart.path, edge-logs.path]
+edge_server__patience: 120
