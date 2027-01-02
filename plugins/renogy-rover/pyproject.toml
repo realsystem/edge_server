@@ -4,14 +4,14 @@ version = "0.1.0"
 description = "Read data from Renogy Rover MPPT via BLE (BT-2 module)"
 requires-python = ">=3.10"
 dependencies = [
-    "click>=8.0",
+    "click>=8.5.1",
     "pyyaml>=6.0.5",
     "bleak>=0.21",
 ]
 
 [project.optional-dependencies]
-mqtt = ["paho-mqtt>=2.0"]
-dev = ["pytest", "pytest-cov", "paho-mqtt>=2.0"]
+mqtt = ["paho-mqtt>=2.2.0"]
+dev = ["pytest", "pytest-cov", "paho-mqtt>=2.2.0"]
 
 [project.scripts]
 renogy-rover = "renogy_rover.cli:main"
